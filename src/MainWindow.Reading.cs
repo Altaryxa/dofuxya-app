@@ -10,7 +10,8 @@ namespace DofuxyaManager
     // reglages.txt). Elle ne lit que le niveau et l'omega, les succes debloques et les quetes terminees,
     // et envoie ce qui change au site, sans confirmation, au plus une fois par minute.
     // Journaux (aucune image) dans %AppData%\Dofuxya : evenements.txt (messages retenus),
-    // lecture-continue.txt (cout de la lecture continue).
+    // lecture-continue.txt (cout de la lecture continue), lectures-douteuses.txt (lectures ecartees
+    // faute d'accord entre les lectures a plusieurs tailles, texte seulement).
     internal partial class MainWindow
     {
         private bool reading;
@@ -112,10 +113,25 @@ namespace DofuxyaManager
         {
             if (window == null || result == null || !windows.Contains(window)) return false;
             string before = window.LastReading != null ? window.LastReading.Values() : "";
+            NoteDoubts(window, result);
             result.KeepFrom(window.LastReading);
             window.LastReading = result;
             bool events = NoteChatEvents(window, result) | NoteUnlocked(window, result);
             return result.Values() != before || events;
+        }
+
+        // Lectures ecartees, notees une fois (une ligne douteuse reste visible dans le chat d'une lecture a l'autre).
+        private readonly HashSet<string> notedDoubts = new HashSet<string>();
+
+        private void NoteDoubts(GameWindow window, Reading result)
+        {
+            if (notedDoubts.Count > 1000) notedDoubts.Clear();
+            StringBuilder log = new StringBuilder();
+            foreach (string doubt in result.Doubts)
+            {
+                if (notedDoubts.Add(window.Name + "|" + doubt)) log.Append(DataLog.Line(window.Name, "écarté", doubt));
+            }
+            DataLog.Append("lectures-douteuses.txt", log.ToString());
         }
 
         private void NoteCost(double ms, bool read)

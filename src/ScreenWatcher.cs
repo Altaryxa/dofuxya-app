@@ -28,10 +28,13 @@ namespace DofuxyaManager
         private readonly List<Watched> zones = new List<Watched>();
         // Notification « Succès déverrouillé » : elle apparait quelques secondes dans un coin de la
         // fenetre, sur fond jaune vif. Chaque seconde, on mesure seulement la part de jaune de chaque
-        // coin ; son texte n'est lu que quand cette part bondit (au plus une fois toutes les 3 s par coin).
+        // coin ; son texte est lu quand cette part bondit (au plus une fois toutes les 3 s par coin), une fois
+        // l'image du coin stable d'une seconde a l'autre (fin de l'apparition animee ; au plus 3 s d'attente).
         private static readonly TimeSpan CornerPause = TimeSpan.FromSeconds(3);
         private readonly double[] cornerYellow = new double[4];
         private readonly DateTime[] cornerRead = new DateTime[4];
+        private readonly byte[][] cornerPending = new byte[4][];
+        private readonly int[] cornerTries = new int[4];
 
         // Renvoie un releve quand quelque chose a ete lu, sinon null.
         public Reading Tick(IntPtr hWnd, string name)
@@ -50,7 +53,7 @@ namespace DofuxyaManager
                     if (!stable || !ScreenReader.Differs(signature, watched.Read)) continue;
                     watched.Read = signature;
                     if (reading == null) reading = new Reading { At = DateTime.Now };
-                    ScreenReader.ReadZone(reading, image, name);
+                    ScreenReader.ReadZone(reading, image, name, watched.Zone.Kind);
                 }
             }
             return reading;
@@ -60,7 +63,8 @@ namespace DofuxyaManager
 
         // Un passage dans une fenetre en arriere-plan : seulement son chat et sa barre d'XP, reperes
         // par une lecture complete (la premiere fois, puis toutes les 5 minutes). La fenetre est
-        // capturee meme cachee ; le texte n'est lu que si une de ces zones a change.
+        // capturee meme cachee ; le texte n'est lu que si une de ces zones a change et qu'elle n'a plus
+        // bouge depuis le passage precedent (fin d'un defilement).
         private static readonly TimeSpan BackgroundFullEvery = TimeSpan.FromMinutes(5);
 
         private class Background
@@ -99,10 +103,12 @@ namespace DofuxyaManager
                     using (Bitmap part = image.Clone(rect, image.PixelFormat))
                     {
                         byte[] signature = ScreenReader.Signature(part);
-                        if (!ScreenReader.Differs(signature, watched.Read)) continue;
+                        bool stable = !ScreenReader.Differs(signature, watched.Previous);
+                        watched.Previous = signature;
+                        if (!stable || !ScreenReader.Differs(signature, watched.Read)) continue;
                         watched.Read = signature;
                         if (reading == null) reading = new Reading { At = DateTime.Now };
-                        ScreenReader.ReadZone(reading, part, name);
+                        ScreenReader.ReadZone(reading, part, name, watched.Zone.Kind);
                     }
                 }
                 return reading;
@@ -133,10 +139,24 @@ namespace DofuxyaManager
                     // La notification occupe environ 13 % d'un coin et y est jaune aux deux tiers.
                     bool appeared = yellow > 0.1 && yellow - cornerYellow[i] > 0.07;
                     cornerYellow[i] = yellow;
-                    if (!appeared || DateTime.UtcNow - cornerRead[i] < CornerPause) continue;
+                    byte[] signature = ScreenReader.Signature(image);
+                    if (cornerPending[i] == null)
+                    {
+                        if (appeared && DateTime.UtcNow - cornerRead[i] >= CornerPause)
+                        {
+                            cornerPending[i] = signature;
+                            cornerTries[i] = 0;
+                        }
+                        continue;
+                    }
+                    bool stable = !ScreenReader.Differs(signature, cornerPending[i]);
+                    cornerPending[i] = signature;
+                    if (!stable && ++cornerTries[i] < 3) continue;
+                    cornerPending[i] = null;
+                    if (yellow <= 0.1) continue;   // la notification est deja partie
                     cornerRead[i] = DateTime.UtcNow;
                     if (reading == null) reading = new Reading { At = DateTime.Now };
-                    ScreenReader.ReadZone(reading, image, name);
+                    ScreenReader.ReadZone(reading, image, name, "notification");
                 }
             }
             return reading;

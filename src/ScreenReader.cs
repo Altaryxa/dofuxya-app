@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Globalization;
 using System.Runtime.InteropServices;
@@ -26,6 +27,10 @@ namespace DofuxyaManager
         public readonly List<string> ChatLines = new List<string>();
         // Succes debloques lus a l'ecran (« nom (catégorie) ») : notification, fenetre des recompenses.
         public readonly List<string> Unlocked = new List<string>();
+        // Lectures ecartees faute d'accord entre les lectures a plusieurs tailles (journal seulement).
+        public readonly List<string> Doubts = new List<string>();
+        // Ou le niveau ou l'omega a ete lu : « fiche », « popup » (fenetre de passage de niveau) ou « xp ».
+        public string LevelSource = "";
 
         // Garde les valeurs d'un releve precedent que celui-ci n'a pas lues.
         public void KeepFrom(Reading previous)
@@ -59,6 +64,9 @@ namespace DofuxyaManager
     // texte de Windows, et y cherche niveau et omega, succes debloques et quetes terminees, par leur
     // texte, ou qu'ils soient (les interfaces du jeu se deplacent). N'agit jamais sur le jeu ; l'image
     // n'est pas gardee.
+    // Fiabilite (methodes reprises d'Assistant Forge) : chaque zone utile est lue a trois tailles (x1, x2, x3,
+    // les petits textes se lisent mieux agrandis) et une valeur n'est gardee que si au moins deux lectures la
+    // donnent a l'identique, sans qu'aucune ne dise autre chose. Le reste est ecarte, jamais devine.
     internal static class ScreenReader
     {
         private static readonly string[] Classes =
@@ -120,7 +128,7 @@ namespace DofuxyaManager
         {
             List<Word> words;
             List<string> lines;
-            Recognize(image, out words, out lines);
+            Recognize(image, out words, out lines, 1);
             if (log != null)
             {
                 log.AppendLine("=== " + name + " (" + image.Width + "x" + image.Height + ")");
@@ -138,23 +146,222 @@ namespace DofuxyaManager
             public Rectangle Rect;
         }
 
-        // Lecture complete d'une image, avec les zones utiles reperees (coordonnees de l'image).
+        // Lecture complete d'une image, avec les zones utiles reperees (coordonnees de l'image). Niveau, omega
+        // et chat sont ensuite confirmes par la lecture a plusieurs tailles de leur zone (l'image entiere est
+        // trop grande pour etre agrandie) ; la fenetre de passage de niveau, en grandes lettres, est gardee telle quelle.
         public static void ReadFull(Reading reading, Bitmap image, string name, List<Zone> zones)
         {
             List<Word> words;
             List<string> lines;
-            Recognize(image, out words, out lines);
+            Recognize(image, out words, out lines, 1);
             Parse(reading, words, lines, image, name);
             FindZones(words, lines, new Rectangle(0, 0, image.Width, image.Height), zones);
+
+            Reading confirmed = new Reading();
+            bool levelZone = false, chatZone = false;
+            foreach (Zone zone in zones)
+            {
+                if (zone.Kind != "xp" && zone.Kind != "fiche" && zone.Kind != "chat") continue;
+                if (zone.Kind == "chat") chatZone = true;
+                else levelZone = true;
+                using (Bitmap part = image.Clone(zone.Rect, image.PixelFormat))
+                {
+                    ReadZone(confirmed, part, name, zone.Kind);
+                }
+            }
+            if (levelZone && reading.LevelSource != "popup")
+            {
+                reading.Level = confirmed.Level;
+                reading.Omega = confirmed.Omega;
+                reading.LevelSource = confirmed.LevelSource;
+            }
+            if (chatZone)
+            {
+                reading.ChatLines.Clear();
+                reading.ChatLines.AddRange(confirmed.ChatLines);
+            }
+            reading.Doubts.AddRange(confirmed.Doubts);
         }
 
-        // Lecture d'une zone deja decoupee (image de la zone seule).
-        public static void ReadZone(Reading reading, Bitmap zoneImage, string name)
+        // Lecture d'une zone deja decoupee (image de la zone seule), a plusieurs tailles, avec vote.
+        public static void ReadZone(Reading reading, Bitmap zoneImage, string name, string kind)
         {
-            List<Word> words;
-            List<string> lines;
-            Recognize(zoneImage, out words, out lines);
-            Parse(reading, words, lines, zoneImage, name);
+            Vote(reading, ReadScaled(zoneImage, name), kind);
+        }
+
+        // ---------- Lecture a plusieurs tailles et vote ----------
+
+        private static readonly double[] VoteScales = { 1, 1.5, 2, 2.5, 3, 4 };
+
+        // Texte lu a chaque taille, pour les essais sur des captures seulement (null en jeu).
+        private static StringBuilder detail;
+
+        // Une lecture par taille (x1, x2, x3), tant que l'image agrandie reste dans la limite du moteur.
+        private static List<Reading> ReadScaled(Bitmap image, string name)
+        {
+            List<Reading> reads = new List<Reading>();
+            long max = OcrEngine.MaxImageDimension;
+            foreach (double scale in VoteScales)
+            {
+                if (scale > 1 && Math.Max(image.Width, image.Height) * scale > max) break;
+                List<Word> words;
+                List<string> lines;
+                System.Diagnostics.Stopwatch clock = System.Diagnostics.Stopwatch.StartNew();
+                if (scale == 1)
+                {
+                    Recognize(image, out words, out lines, 1);
+                }
+                else
+                {
+                    using (Bitmap big = Enlarge(image, scale)) Recognize(big, out words, out lines, scale);
+                }
+                Reading read = new Reading();
+                Parse(read, words, lines, image, name);
+                reads.Add(read);
+                if (detail != null)
+                {
+                    detail.AppendLine("--- " + image.Width + "x" + image.Height + " lue x" + scale + " en "
+                        + clock.ElapsedMilliseconds + " ms");
+                    foreach (string line in lines) detail.AppendLine(line);
+                }
+            }
+            return reads;
+        }
+
+        private static Bitmap Enlarge(Bitmap image, double scale)
+        {
+            Bitmap big = new Bitmap((int)Math.Round(image.Width * scale), (int)Math.Round(image.Height * scale), PixelFormat.Format32bppArgb);
+            using (Graphics graphics = Graphics.FromImage(big))
+            using (ImageAttributes edges = new ImageAttributes())
+            {
+                graphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                graphics.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                edges.SetWrapMode(WrapMode.TileFlipXY);   // pas de liseré clair sur les bords
+                graphics.DrawImage(image, new Rectangle(0, 0, big.Width, big.Height),
+                    0, 0, image.Width, image.Height, GraphicsUnit.Pixel, edges);
+            }
+            return big;
+        }
+
+        // Garde ce que les lectures confirment (au moins deux identiques, aucune contraire) ; note le reste.
+        // Une seule lecture (zone trop grande pour etre agrandie) est gardee telle quelle, comme avant.
+        private static void Vote(Reading target, List<Reading> reads, string kind)
+        {
+            if (reads.Count == 0) return;
+            if (reads.Count == 1)
+            {
+                Merge(target, reads[0], reads[0].Level, reads[0].Omega);
+                target.Unlocked.AddRange(reads[0].Unlocked);
+                target.ChatLines.AddRange(reads[0].ChatLines);
+                return;
+            }
+            List<int> levels = new List<int>(), omegas = new List<int>();
+            foreach (Reading read in reads)
+            {
+                levels.Add(read.Level);
+                omegas.Add(read.Omega);
+            }
+            int level = Agreed(levels), omega = Agreed(omegas);
+            if (level == 0 && levels.Exists(delegate(int v) { return v > 0; }))
+                target.Doubts.Add(kind + " : niveau " + Join(levels));
+            if (omega == 0 && omegas.Exists(delegate(int v) { return v > 0; }))
+                target.Doubts.Add(kind + " : oméga " + Join(omegas));
+            // L'omega fixe le niveau a 200 : sans omega confirme, ce 200 ne vaut rien.
+            if (omega == 0 && level == 200 && omegas.Exists(delegate(int v) { return v > 0; })) level = 0;
+            Reading source = reads.Find(delegate(Reading r) { return r.Level == level && r.Omega == omega; });
+            if (level > 0 || omega > 0)
+            {
+                Merge(target, source ?? reads[0], level, omega);
+            }
+
+            foreach (string text in Confirmed(reads, delegate(Reading r) { return r.Unlocked; }, target, kind, false))
+                target.Unlocked.Add(text);
+            foreach (string text in Confirmed(reads, delegate(Reading r) { return r.ChatLines; }, target, kind, true))
+                target.ChatLines.Add(text);
+        }
+
+        private static void Merge(Reading target, Reading source, int level, int omega)
+        {
+            if (level > 0) target.Level = level;
+            if (omega > 0) target.Omega = omega;
+            if (level > 0 || omega > 0) target.LevelSource = source.LevelSource;
+        }
+
+        // Valeur donnee par au moins deux lectures, aucune ne disant autre chose (0 = « rien lu ») ; sinon 0.
+        private static int Agreed(List<int> values)
+        {
+            int found = 0, count = 0;
+            foreach (int value in values)
+            {
+                if (value <= 0) continue;
+                if (found == 0) found = value;
+                else if (value != found) return 0;
+                count++;
+            }
+            return count >= 2 ? found : 0;
+        }
+
+        private static string Join(List<int> values)
+        {
+            List<string> parts = values.ConvertAll(delegate(int v) { return v > 0 ? v.ToString() : "-"; });
+            return string.Join(" / ", parts.ToArray());
+        }
+
+        // Textes donnes par au moins deux lectures, compares sur leurs lettres et chiffres seulement (« ] » lu
+        // « ) » ne compte pas, « Osmalle » contre « Osmalie » si) ; la forme gardee est la plus souvent lue. Ceux
+        // qu'une seule lecture donne sont notes (pour le chat, seulement ceux qui parlent de progression).
+        private static List<string> Confirmed(List<Reading> reads, Converter<Reading, List<string>> pick,
+            Reading target, string kind, bool chat)
+        {
+            Dictionary<string, int> counts = new Dictionary<string, int>();
+            Dictionary<string, Dictionary<string, int>> forms = new Dictionary<string, Dictionary<string, int>>();
+            List<string> order = new List<string>();
+            foreach (Reading read in reads)
+            {
+                HashSet<string> once = new HashSet<string>();
+                foreach (string text in pick(read))
+                {
+                    string key = VoteKey(text);
+                    if (key.Length == 0 || !once.Add(key)) continue;
+                    int n;
+                    counts.TryGetValue(key, out n);
+                    counts[key] = n + 1;
+                    Dictionary<string, int> seen;
+                    if (!forms.TryGetValue(key, out seen)) { forms[key] = seen = new Dictionary<string, int>(); order.Add(key); }
+                    string form = Spaces(text);
+                    seen.TryGetValue(form, out n);
+                    seen[form] = n + 1;
+                }
+            }
+            List<string> result = new List<string>();
+            foreach (string key in order)
+            {
+                string best = null;
+                int bestCount = 0;
+                foreach (KeyValuePair<string, int> form in forms[key])
+                {
+                    if (form.Value > bestCount) { best = form.Key; bestCount = form.Value; }
+                }
+                if (counts[key] >= 2) result.Add(best);
+                else if (!chat || IsProgressLine(best))
+                    target.Doubts.Add(kind + " : « " + best + " » lu une seule fois sur " + reads.Count);
+            }
+            return result;
+        }
+
+        private static string VoteKey(string text)
+        {
+            StringBuilder key = new StringBuilder();
+            foreach (char c in text.ToLowerInvariant())
+            {
+                if (char.IsLetterOrDigit(c)) key.Append(c);
+            }
+            return key.ToString();
+        }
+
+        private static string Spaces(string text)
+        {
+            return Regex.Replace(text, @"\s+", " ").Trim();
         }
 
         private static void FindZones(List<Word> words, List<string> lines, Rectangle bounds, List<Zone> zones)
@@ -173,7 +380,10 @@ namespace DofuxyaManager
             }
             if (!chat.IsEmpty)
             {
-                chat = new Rectangle(chat.X - 40, chat.Y - 24, chat.Width + 400, chat.Height + 48);
+                // Large marge : la lecture de l'image entiere (sans agrandissement) rate souvent des lignes ou
+                // la fin des lignes en petits caracteres ; la zone, elle, est relue agrandie.
+                int width = Math.Max(chat.Width + 400, bounds.Width * 2 / 5);
+                chat = new Rectangle(chat.X - 40, chat.Y - 60, width + 40, chat.Height + 84);
                 Add(zones, "chat", chat, bounds);
             }
 
@@ -209,24 +419,28 @@ namespace DofuxyaManager
         }
 
         private static readonly Regex ChatLine =
-            new Regex(@"^\S{0,2}\s*\[?\s*[CI]?\d{1,2}\s*[:.]?\s*\d{2}\s*[\]1l)]\s*(.+)$");
+            new Regex(@"^\S{0,2}\s*[\[(]?\s*[CI]?\d{1,2}\s*[:.]?\s*\d{2}\s*[\]1l)]\s*(.+)$");
 
         // Essai hors jeu : « Dofuxya.exe --essai-lecture sortie.txt image1.png image2.png… ».
         public static void TestFiles(string[] args)
         {
             StringBuilder report = new StringBuilder();
+            detail = new StringBuilder();
+            detail.AppendLine("Taille maximale lue par le moteur : " + OcrEngine.MaxImageDimension + " px");
             for (int i = 2; i < args.Length; i++)
             {
+                detail.AppendLine("=== " + System.IO.Path.GetFileName(args[i]));
                 Reading reading = new Reading();
                 reading.At = DateTime.Now;
                 using (Bitmap source = new Bitmap(args[i]))
                 using (Bitmap image = new Bitmap(source.Width, source.Height, PixelFormat.Format32bppArgb))
                 {
                     using (Graphics graphics = Graphics.FromImage(image)) graphics.DrawImage(source, 0, 0, source.Width, source.Height);
-                    ReadImage(reading, image, System.IO.Path.GetFileNameWithoutExtension(args[i]), null);
+                    ReadFull(reading, image, System.IO.Path.GetFileNameWithoutExtension(args[i]), new List<Zone>());
                 }
                 report.AppendLine(System.IO.Path.GetFileName(args[i]) + " : " + reading.Summary()
                     + (reading.Note.Length > 0 ? " [" + reading.Note + "]" : ""));
+                foreach (string doubt in reading.Doubts) report.AppendLine("  écarté : " + doubt);
                 foreach (string unlocked in reading.Unlocked) report.AppendLine("  récompense de succès : " + unlocked);
                 foreach (string line in reading.ChatLines)
                 {
@@ -236,11 +450,18 @@ namespace DofuxyaManager
                     string quest = CompletedQuest(line);
                     if (achievement != null) report.AppendLine("  succès débloqué : " + achievement);
                     else if (quest != null) report.AppendLine("  quête terminée : " + quest);
-                    else if (LevelUpOf(line, "Osmalie", out value, out omega))
-                        report.AppendLine("  " + (omega ? "oméga " : "niveau ") + value + " (Osmalie)");
+                    else
+                    {
+                        Match level = LevelUp.Match(line);
+                        if (level.Success && LevelUpOf(line, level.Groups[1].Value, out value, out omega))
+                            report.AppendLine("  " + (omega ? "oméga " : "niveau ") + value + " (" + level.Groups[1].Value + ")");
+                    }
                 }
             }
             System.IO.File.WriteAllText(args[1], report.ToString(), Encoding.UTF8);
+            // Detail des lectures a chaque taille (« sortie.detail.txt »), pour regler la lecture.
+            System.IO.File.WriteAllText(System.IO.Path.ChangeExtension(args[1], ".detail.txt"), detail.ToString(), Encoding.UTF8);
+            detail = null;
         }
 
         // ---------- Capture ----------
@@ -420,7 +641,8 @@ namespace DofuxyaManager
             return operation.GetResults();
         }
 
-        private static void Recognize(Bitmap image, out List<Word> words, out List<string> lines)
+        // scale : facteur d'agrandissement de l'image lue ; positions ramenees a l'image d'origine.
+        private static void Recognize(Bitmap image, out List<Word> words, out List<string> lines, double scale)
         {
             if (engine == null)
             {
@@ -448,11 +670,12 @@ namespace DofuxyaManager
             foreach (OcrLine line in result.Lines)
             {
                 Windows.Foundation.Rect first = line.Words[0].BoundingRect;
-                lines.Add(string.Format("[{0,4},{1,4}] {2}", (int)first.X, (int)first.Y, line.Text));
+                lines.Add(string.Format("[{0,4},{1,4}] {2}", (int)(first.X / scale), (int)(first.Y / scale), line.Text));
                 foreach (OcrWord word in line.Words)
                 {
                     Windows.Foundation.Rect r = word.BoundingRect;
-                    words.Add(new Word { Text = word.Text, Line = index, X = r.X, Y = r.Y, W = r.Width, H = r.Height });
+                    words.Add(new Word { Text = word.Text, Line = index, X = r.X / scale, Y = r.Y / scale,
+                        W = r.Width / scale, H = r.Height / scale });
                 }
                 index++;
             }
@@ -473,6 +696,7 @@ namespace DofuxyaManager
                 if (value <= 0) continue;
                 if (omega) reading.Omega = value;
                 else if (value <= 200) reading.Level = value;
+                reading.LevelSource = "fiche";
             }
 
             // Fenetre de passage de niveau : bandeau « NIVEAU 2 » au-dessus du bouton « CARACTÉRISTIQUES ».
@@ -488,8 +712,8 @@ namespace DofuxyaManager
                 }
                 if (!popup) continue;
                 int value = NumberRightOf(words, word, 120);
-                if (omega && value > 0 && value > reading.Omega) reading.Omega = value;
-                else if (!omega && value > 0 && value <= 200 && value > reading.Level) reading.Level = value;
+                if (omega && value > 0 && value > reading.Omega) { reading.Omega = value; reading.LevelSource = "popup"; }
+                else if (!omega && value > 0 && value <= 200 && value > reading.Level) { reading.Level = value; reading.LevelSource = "popup"; }
             }
 
             // Notification « SUCCÈS DÉVERROUILLÉ ! » avec le nom du succes juste dessous.
@@ -546,7 +770,7 @@ namespace DofuxyaManager
                 {
                     if (word.Text != "NIV" && word.Text != "NIV.") continue;
                     int value = NumberRightOf(words, word, 120);
-                    if (value > 0 && value <= 200) reading.Level = value;
+                    if (value > 0 && value <= 200) { reading.Level = value; reading.LevelSource = "xp"; }
                 }
             }
 
@@ -573,11 +797,11 @@ namespace DofuxyaManager
 
         // Quete terminee (format pas encore vu en jeu, a confirmer dans evenements.txt) : une ligne qui
         // parle d'une quete terminee, validee, accomplie ou achevee. Le nom est pris entre crochets,
-        // entre guillemets, ou apres les deux-points.
+        // entre guillemets, ou apres les deux-points (crochet ou guillemet fermant souvent mal lu ou perdu).
         private static readonly Regex QuestDone = new Regex(
             @"qu\S{0,2}te\b.*\b(termin|valid|accompli|achev)|\b(termin|valid|accompli|achev)\S*\s+(la\s+)?qu\S{0,2}te\b",
             RegexOptions.IgnoreCase);
-        private static readonly Regex QuestName = new Regex(@"\[([^\]]{2,120})\]|«\s*([^»]{2,120}?)\s*»|:\s*(.{2,120}?)\s*\.?$");
+        private static readonly Regex QuestName = new Regex(@"\[([^\]]{2,120})[\])|]|«\s*([^»]{2,120}?)\s*(?:»|\.?$)|:\s*(.{2,120}?)\s*\.?$");
 
         // Nom de la quete terminee par le perso de la fenetre, ou null.
         public static string CompletedQuest(string line)
@@ -596,7 +820,11 @@ namespace DofuxyaManager
         public static string UnlockedAchievement(string line)
         {
             Match match = OwnAchievement.Match(line);
-            return match.Success ? match.Groups[1].Value.Trim() : null;
+            if (!match.Success) return null;
+            // Le crochet fermant est souvent lu « ) » ou « | » (sans parenthese ouvrante dans le nom).
+            string name = match.Groups[1].Value.Trim();
+            if ((name.EndsWith(")") && name.IndexOf('(') < 0) || name.EndsWith("|")) name = name.Substring(0, name.Length - 1).TrimEnd();
+            return name;
         }
 
         // Passage de niveau du perso nomme : renvoie true et la valeur (omega ou niveau).
