@@ -204,6 +204,7 @@ namespace DofuxyaManager.Forge
         public readonly List<string> Plan = new List<string>();
         public long PlanCost;               // kamas esperes pour finir le plan (runes sans prix non comptees)
         public int Stock = -1;              // stock connu de la rune conseillee (-1 : non saisi)
+        public double PlanPasses;           // passes esperees pour finir le plan (somme de 1 / chance de reussite)
         public readonly List<string> Warnings = new List<string>();
     }
 
@@ -313,10 +314,46 @@ namespace DofuxyaManager.Forge
                     return advice;
                 }
             }
+            // Prix connus : sur la ligne choisie, la rune la moins chere par point de poids gagne (parmi les sures si la
+            // rune choisie est sure, sans depasser la cible quand une plus petite convient).
+            Candidate cheaper = Cheaper(best, goal, store, session, catalog, reliquat);
+            bool byCost = cheaper != null && cheaper.Rune.Id != best.Rune.Id;
+            if (cheaper != null) best = cheaper;
             Fill(advice, best, reliquat, store);
+            if (byCost) advice.Reason = "Taille choisie au prix : la moins chère par point gagné. " + advice.Reason;
             advice.Status = needs.Count == 1 ? "Dernière ligne à monter." : needs.Count + " lignes à monter.";
             MakePlan(advice, panel, goal, store, catalog);
             return advice;
+        }
+
+        private static Candidate Cheaper(Candidate best, ItemGoal goal, ForgeStore store, ForgeSession session,
+            ForgeCatalog catalog, double reliquat)
+        {
+            ForgeLine line = best.Line;
+            int target = TargetOf(GoalOf(goal, line), line);
+            List<ForgeCatalog.Rune> runes = RunesOf(catalog, line.Effect.Id);
+            Candidate cheapest = null;
+            double bestCost = double.MaxValue;
+            for (int i = 0; i < runes.Count; i++)
+            {
+                ForgeCatalog.Rune rune = runes[i];
+                long price = store.Price(rune.Id);
+                if (price <= 0) return null;   // un prix manque : pas de comparaison (la regle habituelle s'applique)
+                if (line.Value + rune.Bonus > target && i > 0) continue;
+                if (store.StockOf(rune.Id) == 0) continue;
+                double weight = rune.Bonus * line.Effect.Weight;
+                bool safe = weight <= reliquat + 1e-9;
+                if (best.Safe && !safe) continue;
+                Chances chances = ForgeModel.Learned(line.Value, rune.Bonus, line.Max, store, session);
+                if (chances.Success <= 0) continue;
+                double cost = price / (weight * chances.Success);
+                if (cost < bestCost)
+                {
+                    bestCost = cost;
+                    cheapest = new Candidate { Line = line, Rune = rune, Cell = i, Weight = weight, Chances = chances, Safe = safe };
+                }
+            }
+            return cheapest;
         }
 
         private static Candidate Tampon(ForgePanel panel, ItemGoal goal, ForgeStore store, ForgeSession session,
@@ -417,7 +454,7 @@ namespace DofuxyaManager.Forge
         {
             Dictionary<ForgeLine, int> values = new Dictionary<ForgeLine, int>();
             foreach (ForgeLine line in panel.Lines) values[line] = line.Value;
-            double cost = 0;
+            double cost = 0, passes = 0;
             for (int step = 0; step < 40; step++)
             {
                 ForgeLine bestLine = null;
@@ -443,10 +480,12 @@ namespace DofuxyaManager.Forge
                 values[bestLine] += bestRune.Bonus;
                 advice.Plan.Add(ShortName(bestRune));
                 Chances chances = ForgeModel.For(values[bestLine] - bestRune.Bonus, bestRune.Bonus, bestLine.Max);
+                if (chances.Success > 0) passes += 1 / chances.Success;
                 long price = store.Price(bestRune.Id);
                 if (price > 0 && chances.Success > 0) cost += price / chances.Success;
             }
             advice.PlanCost = (long)cost;
+            advice.PlanPasses = passes;
         }
 
         // « Rune Pa Sa » -> « Pa Sa ».

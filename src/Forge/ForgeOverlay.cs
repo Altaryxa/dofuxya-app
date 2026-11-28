@@ -137,7 +137,7 @@ namespace DofuxyaManager.Forge
             if (advice.Rune != null)
             {
                 content.Children.Add(Ui.Text(advice.Title, 15, true, "#f2c94c"));
-                content.Children.Add(Ui.Text(advice.Chances.ToString(), 13, true, Ui.ColText));
+                content.Children.Add(Ui.Text(advice.Chances.ToString() + (advice.Stock >= 0 ? " · stock " + advice.Stock : ""), 13, true, Ui.ColText));
             }
             TextBlock status = Ui.Text(advice.Status, 12, false, Ui.ColMuted);
             content.Children.Add(status);
@@ -146,7 +146,8 @@ namespace DofuxyaManager.Forge
             if (advice.Plan.Count > 1)
             {
                 string plan = "Plan : " + string.Join(", ", advice.Plan.GetRange(0, Math.Min(8, advice.Plan.Count)).ToArray())
-                    + (advice.Plan.Count > 8 ? "…" : "") + (advice.PlanCost > 0 ? " · ≈ " + ForgeAdvisor.Kamas(advice.PlanCost) : "");
+                    + (advice.Plan.Count > 8 ? "…" : "") + " · ≈ " + Math.Ceiling(advice.PlanPasses) + " passes"
+                    + (advice.PlanCost > 0 ? " · ≈ " + ForgeAdvisor.Kamas(advice.PlanCost) : "");
                 content.Children.Add(Wrap(plan, Ui.ColMuted));
             }
             if (state.Session != null && state.Session.Passes.Count > 0)

@@ -214,6 +214,7 @@ namespace DofuxyaManager.Forge
                 foreach (string warning in advice.Warnings) card.Children.Add(Colored("⚠ " + warning, Ui.ColWarning));
                 if (advice.Plan.Count > 0)
                     card.Children.Add(Hint("Plan (si tout réussit) : " + string.Join(", ", advice.Plan.ToArray())
+                        + " · ≈ " + Math.Ceiling(advice.PlanPasses) + " passes espérées"
                         + (advice.PlanCost > 0 ? " · coût espéré ≈ " + ForgeAdvisor.Kamas(advice.PlanCost) : "")));
                 body.Children.Add(new Border
                 {
@@ -341,8 +342,9 @@ namespace DofuxyaManager.Forge
         private void BuildStock(ForgeSession session)
         {
             ForgeStore store = watcher.Store;
-            body.Children.Add(Hint("Stock : saisis ce que tu as ; il se décompte tout seul à chaque passe (rune estimée sur un échec). "
-                + "Vide = inconnu. Une rune à 0 n'est plus conseillée. Prix : kamas l'unité, pour les coûts espérés et dépensés."));
+            body.Children.Add(Hint("Stock et prix se remplissent tout seuls quand tu survoles une rune du tableau (bulle d'info du jeu : "
+                + "quantité en inventaire et prix moyen) ; tu peux aussi les saisir. Le stock se décompte à chaque passe (rune estimée "
+                + "sur un échec) ; une rune à 0 n'est plus conseillée. Avec les prix, la taille de rune est choisie au coût par point."));
             List<int> effects = new List<int>();
             foreach (ForgeLine line in session.Panel.Lines) if (line.Effect != null) effects.Add(line.Effect.Id);
             foreach (int id in ForgeAdvisor.ExoEffects) if (!effects.Contains(id)) effects.Add(id);

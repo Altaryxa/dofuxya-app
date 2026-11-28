@@ -39,6 +39,19 @@ namespace DofuxyaManager.Forge
         private byte[] previous, processed;
         private bool busySent;
         private int misses;   // lectures manquees de suite (bulle d'info du jeu par-dessus le tableau…)
+        // Case de rune survolee par la souris (bulle d'info du jeu : stock et prix moyen).
+        private int hoverKey = -1;
+        private DateTime hoverSince;
+        private bool hoverDone;
+
+        [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+        private struct POINT { public int X, Y; }
+
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        private static extern bool GetCursorPos(out POINT point);
+
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        private static extern bool ScreenToClient(IntPtr hWnd, ref POINT point);
         private DateTime lastFull = DateTime.MinValue;
 
         public void Start()
@@ -112,6 +125,7 @@ namespace DofuxyaManager.Forge
             {
                 if (image == null) return 500;
                 if (image.Size != layout.Client) { layout = null; return 50; }   // fenetre redimensionnee : on repere a nouveau
+                ReadTooltip(hWnd, image);
                 byte[] signature = Signature(image, layout);
                 if (!Differs(signature, processed))
                 {
@@ -139,7 +153,8 @@ namespace DofuxyaManager.Forge
                     if (hidden)
                     {
                         previous = signature;
-                        if (++misses < 8) return 150;
+                        // Souris sur une rune : la bulle d'info du jeu masque le tableau, l'atelier reste ouvert.
+                        if (hoverKey >= 0 || ++misses < 8) return 150;
                         misses = 0;
                         layout = null;
                         Hide(hWnd);
@@ -173,6 +188,7 @@ namespace DofuxyaManager.Forge
             ForgeCatalog.Item item = full || Session == null ? Recognize(panel) : Session.Item;
             if (Session == null || (full && !SameItem(Session, item, panel)))
             {
+                Archive(Session);
                 Session = new ForgeSession { Item = item, ItemLabel = item != null ? item.Name + " (niv. " + item.Level + ")" : "Objet non reconnu" };
                 Journal("--- " + Session.ItemLabel);
             }
@@ -188,6 +204,77 @@ namespace DofuxyaManager.Forge
             lock (Store) advice = ForgeAdvisor.Advise(Session.Panel, Store.GoalFor(Session.Item != null ? Session.Item.Id : 0), Store, Session);
             Session.LastAdvice = advice;
             Raise(new ForgeState { Window = hWnd, Visible = true, Session = Session, Advice = advice, NewPass = pass });
+        }
+
+        // Bulle d'info d'une rune (souris posee sur une case du tableau) : « Quantité en inventaire » et « Prix moyen »
+        // sont lus et ranges pour cette rune. La rune est connue par la case survolee (ligne et taille), pas par le texte.
+        private static readonly System.Text.RegularExpressions.Regex Quantity = new System.Text.RegularExpressions.Regex(
+            @"QUANTIT\S*\s*EN\s*INVENTAIRE\D{0,6}(\d[\d \u202f\u00a0]{0,9})", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        private static readonly System.Text.RegularExpressions.Regex AveragePrice = new System.Text.RegularExpressions.Regex(
+            @"PRIX\s*MOYEN\D{0,6}(\d[\d \u202f\u00a0]{0,12})", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+
+        private void ReadTooltip(IntPtr hWnd, Bitmap image)
+        {
+            ForgePanel panel = Session != null ? Session.Panel : null;
+            if (panel == null) { hoverKey = -1; return; }
+            POINT p;
+            if (!GetCursorPos(out p) || !ScreenToClient(hWnd, ref p)) return;
+            ForgeLine hovered = null;
+            int cell = -1;
+            foreach (ForgeLine line in panel.Lines)
+            {
+                if (line.Effect == null) continue;
+                for (int k = 0; k < line.Cells.Length; k++)
+                    if (line.Cells[k].Contains(p.X, p.Y)) { hovered = line; cell = k; }
+            }
+            List<ForgeCatalog.Rune> runes = hovered != null ? ForgeAdvisor.RunesOf(ForgeCatalog.Instance, hovered.Effect.Id) : null;
+            if (hovered == null || cell >= runes.Count) { hoverKey = -1; return; }
+            int key = hovered.Effect.Id * 10 + cell;
+            if (key != hoverKey) { hoverKey = key; hoverSince = DateTime.UtcNow; hoverDone = false; return; }
+            if (hoverDone || DateTime.UtcNow - hoverSince < TimeSpan.FromMilliseconds(450)) return;
+            hoverDone = true;
+
+            PaddleOcr engine = ScreenReader.PaddleEngine();
+            if (engine == null) return;
+            Rectangle zone = Rectangle.Intersect(new Rectangle(p.X - 560, p.Y - 460, 1120, 920), new Rectangle(0, 0, image.Width, image.Height));
+            if (zone.Width < 50 || zone.Height < 50) return;
+            System.Text.StringBuilder text = new System.Text.StringBuilder();
+            using (Bitmap crop = image.Clone(zone, System.Drawing.Imaging.PixelFormat.Format24bppRgb))
+            {
+                foreach (PaddleOcr.Line line in engine.Read(crop, 480)) if (line.Score >= 0.6) text.Append(line.Text).Append(' ');
+            }
+            string all = text.ToString();
+            System.Text.RegularExpressions.Match q = Quantity.Match(all), m = AveragePrice.Match(all);
+            if (!q.Success) return;
+            ForgeCatalog.Rune rune = runes[cell];
+            int quantity = int.Parse(Digits(q.Groups[1].Value));
+            long price = m.Success ? long.Parse(Digits(m.Groups[1].Value)) : 0;
+            lock (Store)
+            {
+                Store.Stock[rune.Id] = quantity;
+                if (price > 0) Store.Prices[rune.Id] = price;
+                Store.Save();
+            }
+            Journal("bulle " + rune.Name + " : " + quantity + " en stock" + (price > 0 ? ", prix moyen " + price : ""));
+            Process(hWnd, panel, false);   // conseil a jour (stock, couts)
+        }
+
+        private static string Digits(string text)
+        {
+            System.Text.StringBuilder digits = new System.Text.StringBuilder();
+            foreach (char c in text) if (char.IsDigit(c)) digits.Append(c);
+            return digits.Length > 0 ? digits.ToString() : "0";
+        }
+
+        // Bilan d'une session (objet), ajoute a forgemagie-sessions.txt quand on passe a un autre objet.
+        private void Archive(ForgeSession session)
+        {
+            if (session == null || session.Passes.Count == 0) return;
+            long spent;
+            lock (Store) spent = session.Spent(Store);
+            DataLog.Append("forgemagie-sessions.txt", DateTime.Now.ToString("yyyy-MM-dd HH:mm") + " · " + session.ItemLabel + " · "
+                + session.Passes.Count + " passes (" + session.Count(Outcome.Critical) + " SC, " + session.Count(Outcome.Neutral) + " SN, "
+                + session.Count(Outcome.Failure) + " EC) · " + ForgeAdvisor.Kamas(spent) + Environment.NewLine);
         }
 
         private void Raise(ForgeState state)
