@@ -32,42 +32,125 @@ namespace DofuxyaManager.Forge
 
     internal static class ForgeModel
     {
-        // Modele par position de la ligne par rapport a son maximum (Assistant Forge, v129 : 18 155 passes de 49
-        // sessions) : c'est la position qui predit le mieux l'issue, plus que le poids de la rune.
-        private static readonly Chances Below80 = new Chances { Critical = 0.385, Neutral = 0.493, Failure = 0.122 };
-        private static readonly Chances From80To95 = new Chances { Critical = 0.223, Neutral = 0.553, Failure = 0.224 };
-        private static readonly Chances From95 = new Chances { Critical = 0.027, Neutral = 0.250, Failure = 0.723 };
-        private static readonly Chances Over = new Chances { Critical = 0.040, Neutral = 0.223, Failure = 0.737 };
-        private static readonly Chances NoMax = new Chances { Critical = 0.331, Neutral = 0.494, Failure = 0.175 };
+        // Formule « theorique » des guides de forgemagie (reprise d'Assistant Forge, strategie optimisee) : difficulte S
+        //   S = 5 + 4 x poids de la rune x max(0, valeur / bonus - 14) + 60 x qualite^12
+        //       + 65 + 4 x poids au-dessus du max (over), ou + 45 si la ligne atteint 80 % de sa fourchette
+        //       - 20 x max(0, 1,1 - qualite) sous le niveau 170, - 15 sous le niveau 100
+        // qualite = remplissage pondere des autres lignes de l'objet (1 si une exo PA ou PM est posee).
+        // Puis SC = max(2, (100 - S) / 2), SN autour de 50 %, EC le reste. Une petite rune sur une ligne haute
+        // (valeur > 14 x bonus) est donc tres penalisee : Cha (+1) sur 58 de Chance echoue presque toujours.
+        public const double Limit = 101;
+        private const double Eps = 1e-9;
 
-        public static Chances For(int value, int bonus, int max)
+        private static int ValueOf(ForgeLine line, Func<ForgeLine, int> valueOf)
         {
-            switch (Case(value, bonus, max))
+            return valueOf != null ? valueOf(line) : line.Value;
+        }
+
+        private static double W(ForgeLine line)
+        {
+            return line.Effect != null ? line.Effect.Weight : 0;
+        }
+
+        // Poids « over + exo » de l'objet (sauf la ligne donnee ; valeur remplacee par `changed` pour la ligne `line`).
+        public static double Charge(IList<ForgeLine> lines, Func<ForgeLine, int> valueOf, ForgeLine except)
+        {
+            double total = 0;
+            foreach (ForgeLine l in lines)
             {
-                case "sans_max": return NoMax;
-                case "depasse": return Over;
-                case "f<80": return Below80;
-                case "f80-95": return From80To95;
-                default: return From95;
+                double w = W(l);
+                int v = ValueOf(l, valueOf);
+                if (l == except || w <= 0 || v <= 0) continue;
+                if (l.Max <= 0) total += v * w;
+                else if (v > l.Max) total += (v - l.Max) * w;
             }
+            return total;
         }
 
-        // Case du modele : position de la ligne par rapport a son maximum.
-        public static string Case(int value, int bonus, int max)
+        // Regle du jeu qui interdit la rune, ou null : plafond de la ligne (max(maximum, 101 / poids d'un point)) et
+        // plafond « over + exo » de l'objet (101 ; en over, poids entier de la ligne + over et exo du reste).
+        public static string Forbidden(IList<ForgeLine> lines, ForgeLine line, int bonus, Func<ForgeLine, int> valueOf = null)
         {
-            if (max <= 0) return "sans_max";
-            if (value >= max || value + bonus > max) return "depasse";
-            double f = Math.Max(0, value) / (double)max;
-            return f < 0.8 ? "f<80" : f < 0.95 ? "f80-95" : "f>=95";
+            double w = W(line);
+            if (w <= 0 || line.Max <= 0) return null;
+            int o = ValueOf(line, valueOf), after = o + bonus;
+            int cap = Math.Max(line.Max, (int)Math.Floor(Limit / w + Eps));
+            if (after > cap) return "plafond de la ligne : " + cap;
+            Func<ForgeLine, int> changed = delegate(ForgeLine l) { return l == line ? after : ValueOf(l, valueOf); };
+            if (Charge(lines, changed, null) > Limit + Eps) return "over + exo de l'objet > 101";
+            if (after > line.Max && after * w + Charge(lines, valueOf, line) > Limit + Eps) return "over + exo de l'objet > 101";
+            return null;
         }
 
-        // Chances apprises en direct : le modele (equivalent de 200 passes) corrige par tes passes de toutes les
-        // sessions (forgemagie.json), puis par celles de l'objet en cours (equivalent de 30 passes). Une passe
-        // dont la rune est estimee (echec) compte aussi.
-        public static Chances Learned(int value, int bonus, int max, ForgeStore store, ForgeSession session)
+        public static double Difficulty(IList<ForgeLine> lines, ForgeLine line, int bonus, int level, Func<ForgeLine, int> valueOf, out bool over)
         {
-            Chances prior = For(value, bonus, max);
-            string key = Case(value, bonus, max);
+            double w = W(line);
+            int o = ValueOf(line, valueOf), d = Math.Max(1, bonus);
+            int mx = line.Max, mn = line.Max > 0 ? Math.Min(line.Min, line.Max) : 0;
+            double num = 0, den = 0;
+            bool exoPa = false;
+            foreach (ForgeLine l in lines)
+            {
+                double lw = W(l);
+                int v = ValueOf(l, valueOf);
+                if (l.Max <= 0) { if (l.Effect != null && (l.Effect.Id == 111 || l.Effect.Id == 128) && v > 0) exoPa = true; continue; }
+                if (l == line || lw <= 0) continue;
+                num += lw * Math.Min(Math.Max(0, v), l.Max);
+                den += lw * l.Max;
+            }
+            double quality = exoPa ? 1 : den > 0 ? num / den : 0;
+            over = o + d > mx;
+            bool fixedLine = mx == mn;
+            double position = fixedLine || mx <= mn ? 1 : (o + d - mn) / (double)(mx - mn);
+            double S = 5 + 4 * w * d * Math.Max(0, o / (double)d - 14) + 60 * Math.Pow(quality, 12);
+            if (over) S += 65 + 4 * Math.Max(0, (o + d - mx) * w);
+            else if (!fixedLine && position >= 0.8 - Eps) S += 45;
+            if (level < 170) S -= 20 * Math.Max(0, 1.1 - quality);
+            if (level < 100) S -= 15;
+            return S;
+        }
+
+        public static Chances FromDifficulty(double S, bool over)
+        {
+            double sc = Math.Max(2, (100 - S) / 2), sn;
+            if (over) sn = Math.Max(5, 40 - 0.375 * (S - 100));
+            else sn = S <= 100 ? Math.Min(50, 100 - sc) : 50 - 0.375 * (S - 100);
+            sn = Math.Min(Math.Max(sn, 0), 100 - sc);
+            return new Chances { Critical = sc / 100, Neutral = sn / 100, Failure = (100 - sc - sn) / 100 };
+        }
+
+        public static Chances Theoretical(IList<ForgeLine> lines, ForgeLine line, int bonus, int level, Func<ForgeLine, int> valueOf = null)
+        {
+            bool over;
+            double S = Difficulty(lines, line, bonus, level, valueOf, out over);
+            return FromDifficulty(S, over);
+        }
+
+        // Tranche de difficulte (apprentissage des chances par tes passes).
+        public static string Key(IList<ForgeLine> lines, ForgeLine line, int bonus, int level, Func<ForgeLine, int> valueOf = null)
+        {
+            bool over;
+            double S = Difficulty(lines, line, bonus, level, valueOf, out over);
+            return KeyOf(S, over);
+        }
+
+        public static readonly string[] Bins = { "S<25", "S25-50", "S50-75", "S75-100", "S100-150", "S150+" };
+
+        public static string KeyOf(double S, bool over)
+        {
+            string bin = S < 25 ? Bins[0] : S < 50 ? Bins[1] : S < 75 ? Bins[2] : S < 100 ? Bins[3] : S < 150 ? Bins[4] : Bins[5];
+            return (over ? "over " : "") + bin;
+        }
+
+        // Chances apprises en direct : la formule (equivalent de 200 passes) corrigee par tes passes de la meme tranche de
+        // difficulte, toutes sessions (forgemagie.json), puis par celles de l'objet en cours (equivalent de 30 passes).
+        public static Chances Learned(IList<ForgeLine> lines, ForgeLine line, int bonus, ForgeStore store, ForgeSession session, Func<ForgeLine, int> valueOf = null)
+        {
+            int level = session != null && session.Item != null ? session.Item.Level : 200;
+            bool over;
+            double S = Difficulty(lines, line, bonus, level, valueOf, out over);
+            Chances prior = FromDifficulty(S, over);
+            string key = KeyOf(S, over);
             int[] global = null;
             if (store != null) store.Observed.TryGetValue(key, out global);
             prior = Blend(prior, global, 200);
@@ -96,7 +179,7 @@ namespace DofuxyaManager.Forge
         // Exo (PA, PM, PO… absents de l'objet) : seul un succes critique compte ; Ankama annonce au moins 1 %.
         public static Chances Exo()
         {
-            return Over;
+            return new Chances { Critical = 0.04, Neutral = 0.223, Failure = 0.737 };
         }
     }
 
@@ -296,7 +379,7 @@ namespace DofuxyaManager.Forge
                     c.Rune = rune;
                     c.Cell = i;
                     c.Weight = rune.Bonus * line.Effect.Weight;
-                    c.Chances = ForgeModel.Learned(line.Value, rune.Bonus, line.Max, store, session);
+                    c.Chances = ForgeModel.Learned(panel.Lines, line, rune.Bonus, store, session);
                     c.Safe = c.Weight <= reliquat + 1e-9;
                     c.Missing = (target - line.Value) * line.Effect.Weight;
                     // Rune sure d'abord (le plus de poids gagne par passe) ; sinon la plus legere (le moins de risque).
@@ -322,7 +405,7 @@ namespace DofuxyaManager.Forge
                     advice.Reason = "Tampon : on monte d'abord « " + tampon.Line.Effect.Name + " » (sacrifiable, à 0) avant une rune risquée. "
                         + advice.Reason;
                     advice.Status = needs.Count + " ligne(s) à monter.";
-                    MakePlan(advice, panel, goal, store, catalog);
+                    MakePlan(advice, panel, goal, store, catalog, session);
                     return advice;
                 }
             }
@@ -331,10 +414,32 @@ namespace DofuxyaManager.Forge
             Candidate cheaper = Cheaper(panel, best, goal, store, session, catalog, reliquat);
             bool byCost = cheaper != null && cheaper.Rune.Id != best.Rune.Id;
             if (cheaper != null) best = cheaper;
+            // Derniers points trop chers : il ne manque presque rien et la meilleure rune echoue presque toujours (rune
+            // trop petite pour la ligne) : la ligne est laissee, le conseil passe a la suivante.
+            if (best.Chances.Success < 0.25 && needs.Count > 1)
+            {
+                int missing = TargetOf(GoalOf(goal, best.Line), best.Line) - best.Line.Value;
+                if (missing <= Math.Max(1, (int)Math.Round(best.Line.Max * 0.05)))
+                {
+                    advice.Warnings.Add("Derniers points de « " + best.Line.Effect.Name + " » trop chers (" + Chances.Percent(best.Chances.Success)
+                        + " de réussite) : ligne laissée pour l'instant.");
+                    if (goal != null)
+                    {
+                        ItemGoal relaxed = new ItemGoal { Exo = goal.Exo };
+                        foreach (KeyValuePair<int, LineGoal> entry in goal.Lines) relaxed.Lines[entry.Key] = entry.Value;
+                        relaxed.Lines[best.Line.Effect.Id] = new LineGoal { Target = best.Line.Value, Margin = 0, Role = LineRole.Target };
+                        Advice next = Advise(panel, relaxed, store, session);
+                        next.Warnings.InsertRange(0, advice.Warnings);
+                        return next;
+                    }
+                }
+            }
             Fill(advice, best, reliquat, store);
+            double ratio = best.Line.Value / (double)Math.Max(1, best.Rune.Bonus);
+            if (ratio > 14) advice.Warnings.Add("Rune petite pour la ligne (valeur ÷ bonus = " + Number(ratio) + " > 14) : chances réduites.");
             if (byCost) advice.Reason = "Taille choisie au prix : la moins chère par point gagné. " + advice.Reason;
             advice.Status = needs.Count == 1 ? "Dernière ligne à monter." : needs.Count + " lignes à monter.";
-            MakePlan(advice, panel, goal, store, catalog);
+            MakePlan(advice, panel, goal, store, catalog, session);
             return advice;
         }
 
@@ -347,13 +452,9 @@ namespace DofuxyaManager.Forge
         public static string Allowed(ForgePanel panel, ForgeLine line, int bonus)
         {
             if (line.Effect == null || line.Effect.Weight <= 0) return null;
-            int after = line.Value + bonus;
-            if (line.Max <= 0 || after <= line.Max) return null;   // sous le maximum (ou ligne exo, voir AdviseExo)
-            double lineOver = (after - line.Max) * line.Effect.Weight;
-            if (lineOver > OverLimit + 1e-9) return "over de la ligne > 101";
-            if (HasExo(panel, null)) return "over impossible avec une exo posée";
-            double total = OverWeight(panel, line) + lineOver;
-            if (total > OverLimit + 1e-9) return "over + exo de l'objet > 101";
+            string forbidden = ForgeModel.Forbidden(panel.Lines, line, bonus);
+            if (forbidden != null) return forbidden;
+            if (line.Max > 0 && line.Value + bonus > line.Max && HasExo(panel, null)) return "over impossible avec une exo posée";
             return null;
         }
 
@@ -393,7 +494,7 @@ namespace DofuxyaManager.Forge
                 double weight = rune.Bonus * line.Effect.Weight;
                 bool safe = weight <= reliquat + 1e-9;
                 if (best.Safe && !safe) continue;
-                Chances chances = ForgeModel.Learned(line.Value, rune.Bonus, line.Max, store, session);
+                Chances chances = ForgeModel.Learned(panel.Lines, line, rune.Bonus, store, session);
                 if (chances.Success <= 0) continue;
                 double cost = price / (weight * chances.Success);
                 if (cost < bestCost)
@@ -418,7 +519,7 @@ namespace DofuxyaManager.Forge
                 return new Candidate
                 {
                     Line = line, Rune = runes[0], Cell = 0, Weight = weight,
-                    Chances = ForgeModel.Learned(line.Value, runes[0].Bonus, line.Max, store, session),
+                    Chances = ForgeModel.Learned(panel.Lines, line, runes[0].Bonus, store, session),
                     Safe = weight <= reliquat + 1e-9,
                 };
             }
@@ -506,7 +607,7 @@ namespace DofuxyaManager.Forge
         }
 
         // Suite de runes pour finir le jet en supposant que chaque rune reussit (simulation).
-        private static void MakePlan(Advice advice, ForgePanel panel, ItemGoal goal, ForgeStore store, ForgeCatalog catalog)
+        private static void MakePlan(Advice advice, ForgePanel panel, ItemGoal goal, ForgeStore store, ForgeCatalog catalog, ForgeSession session)
         {
             Dictionary<ForgeLine, int> values = new Dictionary<ForgeLine, int>();
             foreach (ForgeLine line in panel.Lines) values[line] = line.Value;
@@ -527,15 +628,16 @@ namespace DofuxyaManager.Forge
                     for (int i = runes.Count - 1; i >= 0; i--)
                     {
                         if (values[line] + runes[i].Bonus > target && i > 0) continue;
+                        if (ForgeModel.Forbidden(panel.Lines, line, runes[i].Bonus, delegate(ForgeLine l) { return values[l]; }) != null) continue;
                         double gain = runes[i].Bonus * line.Effect.Weight;
                         if (gain > bestGain) { bestGain = gain; bestLine = line; bestRune = runes[i]; }
                         break;
                     }
                 }
                 if (bestLine == null) break;
+                Chances chances = ForgeModel.Learned(panel.Lines, bestLine, bestRune.Bonus, store, session, delegate(ForgeLine l) { return values[l]; });
                 values[bestLine] += bestRune.Bonus;
                 advice.Plan.Add(ShortName(bestRune));
-                Chances chances = ForgeModel.For(values[bestLine] - bestRune.Bonus, bestRune.Bonus, bestLine.Max);
                 if (chances.Success > 0) passes += 1 / chances.Success;
                 long price = store.Price(bestRune.Id);
                 if (price > 0 && chances.Success > 0) cost += price / chances.Success;
@@ -671,7 +773,7 @@ namespace DofuxyaManager.Forge
                 pass.Rune = ForgeCatalog.Instance.RunesFor(gained.Effect.Id).Find(delegate(ForgeCatalog.Rune r) { return r.Bonus == gain; });
                 if (pass.Rune == null) { pass.Rune = LastAdvice != null ? LastAdvice.Rune : null; pass.Estimated = true; }
                 ForgeLine old = before.Lines.Find(delegate(ForgeLine l) { return l.Effect != null && l.Effect.Id == gained.Effect.Id; });
-                if (pass.Rune != null) pass.Case = ForgeModel.Case(old != null ? old.Value : 0, pass.Rune.Bonus, gained.Max);
+                if (pass.Rune != null && old != null) pass.Case = ForgeModel.Key(before.Lines, old, pass.Rune.Bonus, Item != null ? Item.Level : 200);
             }
             else
             {
@@ -680,7 +782,10 @@ namespace DofuxyaManager.Forge
                 pass.Effect = LastAdvice != null && LastAdvice.Line != null ? LastAdvice.Line.Effect : null;
                 pass.Estimated = true;
                 if (gains.Count == 0 && LastAdvice != null && LastAdvice.Line != null && LastAdvice.Rune != null)
-                    pass.Case = ForgeModel.Case(LastAdvice.Line.Value, LastAdvice.Rune.Bonus, LastAdvice.Line.Max);
+                {
+                    ForgeLine old = before.Lines.Find(delegate(ForgeLine l) { return l.Effect != null && l.Effect.Id == LastAdvice.Line.Effect.Id; });
+                    if (old != null) pass.Case = ForgeModel.Key(before.Lines, old, LastAdvice.Rune.Bonus, Item != null ? Item.Level : 200);
+                }
                 if (gains.Count > 1) pass.Detail += " (plusieurs runes entre deux lectures)";
             }
             return pass;

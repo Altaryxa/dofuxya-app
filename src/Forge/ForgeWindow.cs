@@ -384,7 +384,7 @@ namespace DofuxyaManager.Forge
                     ForgeLine line = session.Panel.Lines.Find(delegate(ForgeLine l) { return l.Effect != null && l.Effect.Id == current.Effect; });
                     if (price > 0 && line != null)
                     {
-                        Chances c = ForgeModel.Learned(line.Value, rune.Bonus, line.Max, store, session);
+                        Chances c = ForgeModel.Learned(session.Panel.Lines, line, rune.Bonus, store, session);
                         if (c.Success > 0) cost = ForgeAdvisor.Kamas((long)(price / c.Success));
                     }
                     AddRow(grid, r++, Cell(ForgeAdvisor.ShortName(rune) + " (+" + rune.Bonus + ")"), stockField, priceField, Cell(cost));
@@ -412,24 +412,27 @@ namespace DofuxyaManager.Forge
                     + " · reliquat " + Num(pass.ReliquatBefore) + " → " + Num(pass.ReliquatAfter)));
             }
 
-            body.Children.Add(Section("Chances apprises (toutes tes sessions)"));
-            body.Children.Add(Hint("Le modèle d'Assistant Forge (18 155 passes) est corrigé par tes passes observées, selon la position de la "
-                + "ligne par rapport à son maximum."));
-            Grid grid = Columns(170, 80, 160, 160);
-            AddRow(grid, 0, Head("Position"), Head("Passes"), Head("Modèle"), Head("Appris"));
-            string[] cases = { "f<80", "f80-95", "f>=95", "depasse" };
-            string[] names = { "sous 80 % du max", "80 à 95 %", "95 % et plus", "dépasse le max" };
-            int[] samples = { 10, 90, 98, 100 };
-            for (int i = 0; i < cases.Length; i++)
+            body.Children.Add(Section("Tes passes par difficulté (toutes tes sessions)"));
+            body.Children.Add(Hint("Les chances viennent de la formule théorique des guides (difficulté S : poids de la rune, valeur ÷ "
+                + "bonus au-delà de 14, qualité de l'objet, position de la ligne, over, niveau), corrigée par tes passes de la même "
+                + "tranche de difficulté. Plus S est haut, plus la rune échoue."));
+            Grid grid = Columns(150, 70, 230);
+            AddRow(grid, 0, Head("Difficulté"), Head("Passes"), Head("Observé (SC / SN / EC)"));
+            int r = 1;
+            foreach (string prefix in new[] { "", "over " })
             {
-                int[] counts;
-                lock (store) store.Observed.TryGetValue(cases[i], out counts);
-                int n = counts != null ? counts[0] + counts[1] + counts[2] : 0;
-                Chances model = ForgeModel.For(samples[i], 1, 100), learned;
-                lock (store) learned = ForgeModel.Learned(samples[i], 1, 100, store, null);
-                AddRow(grid, i + 1, Cell(names[i]), Cell(n.ToString()), Cell(Short(model)), Cell(Short(learned)));
+                foreach (string bin in ForgeModel.Bins)
+                {
+                    int[] counts;
+                    lock (store) store.Observed.TryGetValue(prefix + bin, out counts);
+                    int n = counts != null ? counts[0] + counts[1] + counts[2] : 0;
+                    if (n == 0) continue;
+                    Chances seen = new Chances { Critical = counts[0] / (double)n, Neutral = counts[1] / (double)n, Failure = counts[2] / (double)n };
+                    AddRow(grid, r++, Cell(prefix + bin.Replace("S", "S ")), Cell(n.ToString()), Cell(Short(seen)));
+                }
             }
-            body.Children.Add(grid);
+            if (r == 1) body.Children.Add(Hint("Pas encore de passe observée."));
+            else body.Children.Add(grid);
         }
 
         // ---------- Elements ----------
