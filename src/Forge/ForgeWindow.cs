@@ -7,56 +7,147 @@ using System.Windows.Media;
 
 namespace DofuxyaManager.Forge
 {
-    // Reglages de l'assistant de forgemagie pour l'objet en cours : objectif de chaque ligne (cible, marge, role),
-    // exo, prix des runes ; bilan de la session (passes, issues, kamas) et plan. Ouverte depuis l'onglet Options.
+    // Fenetre de l'assistant de forgemagie, en onglets : Suivi (prochaine rune, lignes et leur etat), Objectif (cible,
+    // marge, role de chaque ligne, exo), Stock et couts (stock et prix des runes), Analyse (passes de la session,
+    // taux observes et chances apprises). Ouverte depuis l'onglet Options ; reglages enregistres dans forgemagie.json.
     internal sealed class ForgeWindow : Window
     {
+        private static readonly string[] Tabs = { "Suivi", "Objectif", "Stock et coûts", "Analyse" };
         private readonly ForgeWatcher watcher;
         private readonly StackPanel body = new StackPanel();
+        private readonly List<Button> tabButtons = new List<Button>();
+        private int tab;
 
         public ForgeWindow(ForgeWatcher watcher)
         {
             this.watcher = watcher;
             Title = "Dofuxya - forgemagie";
-            Width = 560;
-            Height = 640;
+            Width = 600;
+            Height = 700;
             Background = Ui.Paint(Ui.ColGround);
             WindowStartupLocation = WindowStartupLocation.CenterScreen;
-            ScrollViewer scroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = body };
-            body.Margin = new Thickness(18);
-            Content = scroll;
+
+            DockPanel root = new DockPanel();
+            StackPanel bar = new StackPanel { Orientation = Orientation.Horizontal, Background = Ui.Paint(Ui.ColDeep) };
+            for (int i = 0; i < Tabs.Length; i++)
+            {
+                int index = i;
+                Button button = Ui.MakeFlat(Tabs[i], delegate { tab = index; Rebuild(); });
+                button.FontSize = 14;
+                button.Padding = new Thickness(14, 10, 14, 10);
+                tabButtons.Add(button);
+                bar.Children.Add(button);
+            }
+            DockPanel.SetDock(bar, Dock.Top);
+            root.Children.Add(bar);
+            body.Margin = new Thickness(18, 12, 18, 18);
+            root.Children.Add(new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = body });
+            Content = root;
             Rebuild();
         }
 
-        // Appele apres chaque lecture de l'atelier (fil de l'interface) : bilan et conseil a jour.
+        // Apres chaque lecture de l'atelier : Suivi et Analyse se mettent a jour ; les onglets de saisie attendent
+        // que tu aies fini d'ecrire.
         public void Refresh()
         {
-            if (!IsKeyboardFocusWithin) Rebuild();
+            if (tab == 0 || tab == 3 || !IsKeyboardFocusWithin) Rebuild();
         }
 
         private void Rebuild()
         {
+            for (int i = 0; i < tabButtons.Count; i++)
+                tabButtons[i].Foreground = Ui.Paint(i == tab ? Ui.ColAccent : Ui.ColMuted);
             body.Children.Clear();
             ForgeSession session = watcher.Session;
-            ForgeStore store = watcher.Store;
-            body.Children.Add(Ui.Text("Assistant de forgemagie", 18, true, Ui.ColText));
-            body.Children.Add(Hint("Ouvre l'atelier dans le jeu : l'objet est reconnu, et une fenêtre transparente encadre la ligne et la "
-                + "rune conseillées. Réglages enregistrés par objet dans forgemagie.json ; journal des passes dans forgemagie.txt."));
             if (session == null || session.Panel == null)
             {
                 body.Children.Add(Section("Aucun atelier lu pour l'instant."));
-                AddDefaultMargin(store);
+                body.Children.Add(Hint("Ouvre l'atelier de forgemagie dans la fenêtre Dofus au premier plan : l'objet est reconnu et "
+                    + "une fenêtre transparente encadre la ligne et la rune conseillées."));
+                if (tab == 1) AddDefaultMargin(watcher.Store);
                 return;
             }
+            body.Children.Add(Ui.Text(session.ItemLabel, 17, true, Ui.ColText));
+            switch (tab)
+            {
+                case 0: BuildFollow(session); break;
+                case 1: BuildGoals(session); break;
+                case 2: BuildStock(session); break;
+                default: BuildAnalysis(session); break;
+            }
+        }
 
-            body.Children.Add(Section(session.ItemLabel));
-            int itemId = session.Item != null ? session.Item.Id : 0;
+        // ---------- Suivi ----------
+
+        private void BuildFollow(ForgeSession session)
+        {
+            ForgeStore store = watcher.Store;
+            Advice advice = session.LastAdvice;
+            if (advice != null)
+            {
+                StackPanel card = new StackPanel();
+                card.Children.Add(Ui.Text("Prochaine rune" + (advice.Rune != null ? (advice.Safe ? " · sûre" : " · risquée") : ""), 12, true, advice.Safe ? Ui.ColAccent : Ui.ColWarning));
+                if (advice.Rune != null)
+                {
+                    card.Children.Add(Ui.Text(advice.Title, 18, true, "#f2c94c"));
+                    card.Children.Add(Ui.Text(advice.Chances + " · poids " + ForgeAdvisor.Number(advice.Weight)
+                        + (advice.Stock >= 0 ? " · " + advice.Stock + " en stock" : ""), 13, true, Ui.ColText));
+                }
+                card.Children.Add(Hint(advice.Status));
+                if (advice.Reason.Length > 0) card.Children.Add(Hint(advice.Reason));
+                foreach (string warning in advice.Warnings) card.Children.Add(Colored("⚠ " + warning, Ui.ColWarning));
+                if (advice.Plan.Count > 0)
+                    card.Children.Add(Hint("Plan (si tout réussit) : " + string.Join(", ", advice.Plan.ToArray())
+                        + (advice.PlanCost > 0 ? " · coût espéré ≈ " + ForgeAdvisor.Kamas(advice.PlanCost) : "")));
+                body.Children.Add(new Border
+                {
+                    Background = Ui.Paint(Ui.ColDeep), BorderBrush = Ui.Paint("#f2c94c"), BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(8), Padding = new Thickness(12, 10, 12, 10), Margin = new Thickness(0, 10, 0, 6), Child = card,
+                });
+            }
+
+            body.Children.Add(Section("Caractéristiques · reliquat " + (session.Panel.Reliquat.HasValue ? ForgeAdvisor.Number(session.Panel.Reliquat.Value) : "?")));
+            Grid grid = Columns(46, 46, 190, 70, 70, 120);
+            AddRow(grid, 0, Head("Min"), Head("Max"), Head("Effet"), Head("Valeur"), Head("Cible"), Head("État"));
             ItemGoal goal;
-            lock (store) goal = store.GoalFor(itemId);
+            lock (store) goal = store.GoalFor(session.Item != null ? session.Item.Id : 0);
+            int r = 1;
+            foreach (ForgeLine line in session.Panel.Lines)
+            {
+                if (line.Effect == null) { AddRow(grid, r++, Cell(""), Cell(""), Colored(line.Label + " (inconnue)", Ui.ColWarning), Cell(line.Value.ToString()), Cell(""), Cell("")); continue; }
+                LineGoal lineGoal = ForgeAdvisor.GoalOf(goal, line);
+                int target = ForgeAdvisor.TargetOf(lineGoal, line), margin = ForgeAdvisor.MarginOf(lineGoal, line, store);
+                string state;
+                string color = Ui.ColText;
+                if (lineGoal.Role == LineRole.Sacrifice) { state = "sacrifiable"; color = Ui.ColMuted; }
+                else if (lineGoal.Role == LineRole.Ignore) { state = "ignorée"; color = Ui.ColMuted; }
+                else if (line.Value >= target - margin) { state = line.Value >= target ? "OK" : "OK (" + (line.Value - target) + ")"; color = Ui.ColAccent; }
+                else state = "manque " + (target - line.Value);
+                bool advised = advice != null && advice.Line != null && advice.Line.Effect != null && advice.Line.Effect.Id == line.Effect.Id;
+                TextBlock name = Colored(line.Effect.Name + (line.Modif.HasValue ? "  (" + (line.Modif.Value > 0 ? "+" : "") + line.Modif.Value + ")" : ""), advised ? "#f2c94c" : Ui.ColText);
+                if (advised) name.FontWeight = FontWeights.Bold;
+                AddRow(grid, r++, Cell(line.Max == 0 ? "-" : line.Min.ToString()), Cell(line.Max == 0 ? "-" : line.Max.ToString()), name,
+                    Cell(line.Value + (line.Percent ? " %" : "")), Cell(target.ToString()), Colored(state, color));
+            }
+            body.Children.Add(grid);
+            if (session.Passes.Count > 0)
+            {
+                ForgePass last = session.Passes[session.Passes.Count - 1];
+                body.Children.Add(Hint("Dernière passe : " + OutcomeName(last.Outcome) + " · " + (last.Rune != null ? ForgeAdvisor.ShortName(last.Rune) : "?")
+                    + (last.Estimated ? " (estimée)" : "") + " · " + last.Detail));
+            }
+        }
 
-            // Objectif par ligne.
-            Grid grid = new Grid();
-            foreach (double width in new double[] { 170, 70, 70, 60, 150 }) grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(width) });
+        // ---------- Objectif ----------
+
+        private void BuildGoals(ForgeSession session)
+        {
+            ForgeStore store = watcher.Store;
+            ItemGoal goal;
+            lock (store) goal = store.GoalFor(session.Item != null ? session.Item.Id : 0);
+            body.Children.Add(Hint("Cible vide : maximum de la ligne (une cible au-dessus du maximum vise un over). Marge : points sous la "
+                + "cible acceptés. Sacrifiable : ligne qui peut baisser (source de reliquat), jamais visée. Enregistré pour cet objet."));
+            Grid grid = Columns(190, 80, 70, 70, 170);
             AddRow(grid, 0, Head("Ligne"), Head("Actuel"), Head("Cible"), Head("Marge"), Head("Rôle"));
             int r = 1;
             foreach (ForgeLine line in session.Panel.Lines)
@@ -75,8 +166,7 @@ namespace DofuxyaManager.Forge
                 {
                     lock (store)
                     {
-                        LineGoal edited = new LineGoal { Target = ParseInt(target.Text, 0), Margin = ParseInt(margin.Text, -1), Role = (LineRole)Math.Max(0, role.SelectedIndex) };
-                        goal.Lines[current.Effect.Id] = edited;
+                        goal.Lines[current.Effect.Id] = new LineGoal { Target = ParseInt(target.Text, 0), Margin = ParseInt(margin.Text, -1), Role = (LineRole)Math.Max(0, role.SelectedIndex) };
                         store.Save();
                     }
                 };
@@ -87,7 +177,6 @@ namespace DofuxyaManager.Forge
             }
             body.Children.Add(grid);
 
-            // Exo.
             body.Children.Add(Section("Exo"));
             ComboBox exo = new ComboBox { Width = 220, HorizontalAlignment = HorizontalAlignment.Left };
             exo.Items.Add("Aucune");
@@ -110,67 +199,7 @@ namespace DofuxyaManager.Forge
             };
             body.Children.Add(exo);
             body.Children.Add(Hint("Une fois le jet presque parfait, l'assistant propose la rune d'exo (seul un succès critique la donne)."));
-
             AddDefaultMargin(store);
-
-            // Prix des runes de l'objet (et de l'exo).
-            body.Children.Add(Section("Prix des runes (kamas l'unité)"));
-            List<int> effects = new List<int>();
-            foreach (ForgeLine line in session.Panel.Lines) if (line.Effect != null) effects.Add(line.Effect.Id);
-            foreach (int id in exoIds) if (!effects.Contains(id)) effects.Add(id);
-            WrapPanel prices = new WrapPanel();
-            foreach (int effect in effects)
-            {
-                foreach (ForgeCatalog.Rune rune in ForgeCatalog.Instance.RunesFor(effect))
-                {
-                    ForgeCatalog.Rune current = rune;
-                    StackPanel item = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 2, 14, 2) };
-                    TextBlock name = Ui.Text(ForgeAdvisor.ShortName(rune), 12, false, Ui.ColText);
-                    name.Width = 90;
-                    name.VerticalAlignment = VerticalAlignment.Center;
-                    long price;
-                    lock (store) price = store.Price(rune.Id);
-                    TextBox field = Field(price > 0 ? price.ToString() : "", "");
-                    field.Width = 80;
-                    field.LostFocus += delegate
-                    {
-                        lock (store)
-                        {
-                            long value = ParseLong(field.Text);
-                            if (value > 0) store.Prices[current.Id] = value; else store.Prices.Remove(current.Id);
-                            store.Save();
-                        }
-                    };
-                    item.Children.Add(name);
-                    item.Children.Add(field);
-                    prices.Children.Add(item);
-                }
-            }
-            body.Children.Add(prices);
-
-            // Bilan et conseil.
-            body.Children.Add(Section("Session"));
-            body.Children.Add(Cell(session.Passes.Count + " passe(s) : " + session.Count(Outcome.Critical) + " succès critique(s), "
-                + session.Count(Outcome.Neutral) + " neutre(s), " + session.Count(Outcome.Failure) + " échec(s). Dépensé : "
-                + ForgeAdvisor.Kamas(session.Spent(store)) + " (runes sans prix non comptées)."));
-            for (int i = Math.Max(0, session.Passes.Count - 8); i < session.Passes.Count; i++)
-            {
-                ForgePass pass = session.Passes[i];
-                string outcome = pass.Outcome == Outcome.Critical ? "SC" : pass.Outcome == Outcome.Neutral ? "SN" : "EC";
-                body.Children.Add(Hint(pass.At.ToString("HH:mm:ss") + " · " + outcome + " · " + (pass.Rune != null ? ForgeAdvisor.ShortName(pass.Rune) : "?")
-                    + (pass.Estimated ? " (estimée)" : "") + " · " + pass.Detail));
-            }
-            Advice advice = session.LastAdvice;
-            if (advice != null)
-            {
-                body.Children.Add(Section("Conseil"));
-                body.Children.Add(Cell(advice.Status));
-                if (advice.Rune != null) body.Children.Add(Cell(advice.Title + " · " + advice.Chances));
-                if (advice.Reason.Length > 0) body.Children.Add(Hint(advice.Reason));
-                if (advice.Plan.Count > 0)
-                    body.Children.Add(Hint("Plan (si tout réussit) : " + string.Join(", ", advice.Plan.ToArray())
-                        + (advice.PlanCost > 0 ? " · coût espéré ≈ " + ForgeAdvisor.Kamas(advice.PlanCost) : "")));
-            }
         }
 
         private void AddDefaultMargin(ForgeStore store)
@@ -189,6 +218,124 @@ namespace DofuxyaManager.Forge
             };
             body.Children.Add(field);
             body.Children.Add(Hint("Points sous la cible acceptés pour dire « presque parfait » (plafonnée au quart de la cible)."));
+        }
+
+        // ---------- Stock et couts ----------
+
+        private void BuildStock(ForgeSession session)
+        {
+            ForgeStore store = watcher.Store;
+            body.Children.Add(Hint("Stock : saisis ce que tu as ; il se décompte tout seul à chaque passe (rune estimée sur un échec). "
+                + "Vide = inconnu. Une rune à 0 n'est plus conseillée. Prix : kamas l'unité, pour les coûts espérés et dépensés."));
+            List<int> effects = new List<int>();
+            foreach (ForgeLine line in session.Panel.Lines) if (line.Effect != null) effects.Add(line.Effect.Id);
+            foreach (int id in ForgeAdvisor.ExoEffects) if (!effects.Contains(id)) effects.Add(id);
+            Grid grid = Columns(170, 100, 110, 160);
+            AddRow(grid, 0, Head("Rune"), Head("Stock"), Head("Prix (k)"), Head("Coût par réussite"));
+            int r = 1;
+            foreach (int effect in effects)
+            {
+                foreach (ForgeCatalog.Rune rune in ForgeCatalog.Instance.RunesFor(effect))
+                {
+                    ForgeCatalog.Rune current = rune;
+                    int stock;
+                    long price;
+                    lock (store) { stock = store.StockOf(rune.Id); price = store.Price(rune.Id); }
+                    TextBox stockField = Field(stock >= 0 ? stock.ToString() : "", "inconnu");
+                    TextBox priceField = Field(price > 0 ? price.ToString() : "", "");
+                    stockField.LostFocus += delegate
+                    {
+                        lock (store)
+                        {
+                            int value = ParseInt(stockField.Text, -1);
+                            if (value >= 0) store.Stock[current.Id] = value; else store.Stock.Remove(current.Id);
+                            store.Save();
+                        }
+                    };
+                    priceField.LostFocus += delegate
+                    {
+                        lock (store)
+                        {
+                            long value = ParseLong(priceField.Text);
+                            if (value > 0) store.Prices[current.Id] = value; else store.Prices.Remove(current.Id);
+                            store.Save();
+                        }
+                    };
+                    // Cout par reussite sur la ligne de l'objet (chances apprises), si le prix est connu.
+                    string cost = "";
+                    ForgeLine line = session.Panel.Lines.Find(delegate(ForgeLine l) { return l.Effect != null && l.Effect.Id == current.Effect; });
+                    if (price > 0 && line != null)
+                    {
+                        Chances c = ForgeModel.Learned(line.Value, rune.Bonus, line.Max, store, session);
+                        if (c.Success > 0) cost = ForgeAdvisor.Kamas((long)(price / c.Success));
+                    }
+                    AddRow(grid, r++, Cell(ForgeAdvisor.ShortName(rune) + " (+" + rune.Bonus + ")"), stockField, priceField, Cell(cost));
+                }
+            }
+            body.Children.Add(grid);
+            body.Children.Add(Section("Session"));
+            body.Children.Add(Cell(session.Passes.Count + " passe(s) · dépensé " + ForgeAdvisor.Kamas(session.Spent(store)) + " (runes sans prix non comptées)."));
+            if (session.LastAdvice != null && session.LastAdvice.PlanCost > 0)
+                body.Children.Add(Cell("Pour finir le jet : ≈ " + ForgeAdvisor.Kamas(session.LastAdvice.PlanCost) + " espérés."));
+        }
+
+        // ---------- Analyse ----------
+
+        private void BuildAnalysis(ForgeSession session)
+        {
+            ForgeStore store = watcher.Store;
+            body.Children.Add(Section(session.Passes.Count + " passe(s) : " + session.Count(Outcome.Critical) + " SC · "
+                + session.Count(Outcome.Neutral) + " SN · " + session.Count(Outcome.Failure) + " EC"));
+            for (int i = session.Passes.Count - 1; i >= Math.Max(0, session.Passes.Count - 25); i--)
+            {
+                ForgePass pass = session.Passes[i];
+                body.Children.Add(Hint(pass.At.ToString("HH:mm:ss") + " · " + OutcomeName(pass.Outcome) + " · "
+                    + (pass.Rune != null ? ForgeAdvisor.ShortName(pass.Rune) : "?") + (pass.Estimated ? " (estimée)" : "") + " · " + pass.Detail
+                    + " · reliquat " + Num(pass.ReliquatBefore) + " → " + Num(pass.ReliquatAfter)));
+            }
+
+            body.Children.Add(Section("Chances apprises (toutes tes sessions)"));
+            body.Children.Add(Hint("Le modèle d'Assistant Forge (18 155 passes) est corrigé par tes passes observées, selon la position de la "
+                + "ligne par rapport à son maximum."));
+            Grid grid = Columns(170, 80, 160, 160);
+            AddRow(grid, 0, Head("Position"), Head("Passes"), Head("Modèle"), Head("Appris"));
+            string[] cases = { "f<80", "f80-95", "f>=95", "depasse" };
+            string[] names = { "sous 80 % du max", "80 à 95 %", "95 % et plus", "dépasse le max" };
+            int[] samples = { 10, 90, 98, 100 };
+            for (int i = 0; i < cases.Length; i++)
+            {
+                int[] counts;
+                lock (store) store.Observed.TryGetValue(cases[i], out counts);
+                int n = counts != null ? counts[0] + counts[1] + counts[2] : 0;
+                Chances model = ForgeModel.For(samples[i], 1, 100), learned;
+                lock (store) learned = ForgeModel.Learned(samples[i], 1, 100, store, null);
+                AddRow(grid, i + 1, Cell(names[i]), Cell(n.ToString()), Cell(Short(model)), Cell(Short(learned)));
+            }
+            body.Children.Add(grid);
+        }
+
+        // ---------- Elements ----------
+
+        private static string Short(Chances c)
+        {
+            return Chances.Percent(c.Critical) + " / " + Chances.Percent(c.Neutral) + " / " + Chances.Percent(c.Failure);
+        }
+
+        private static string Num(double? value)
+        {
+            return value.HasValue ? ForgeAdvisor.Number(value.Value) : "?";
+        }
+
+        private static string OutcomeName(Outcome outcome)
+        {
+            return outcome == Outcome.Critical ? "SC" : outcome == Outcome.Neutral ? "SN" : "EC";
+        }
+
+        private static Grid Columns(params double[] widths)
+        {
+            Grid grid = new Grid();
+            foreach (double width in widths) grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(width) });
+            return grid;
         }
 
         private static void AddRow(Grid grid, int row, params FrameworkElement[] cells)
@@ -211,7 +358,12 @@ namespace DofuxyaManager.Forge
 
         private static TextBlock Cell(string text)
         {
-            TextBlock block = Ui.Text(text, 13, false, Ui.ColText);
+            return Colored(text, Ui.ColText);
+        }
+
+        private static TextBlock Colored(string text, string color)
+        {
+            TextBlock block = Ui.Text(text, 13, false, color);
             block.TextWrapping = TextWrapping.Wrap;
             block.VerticalAlignment = VerticalAlignment.Center;
             block.Margin = new Thickness(2, 3, 2, 3);
@@ -221,7 +373,7 @@ namespace DofuxyaManager.Forge
         private static TextBlock Section(string text)
         {
             TextBlock block = Ui.Text(text, 14, true, Ui.ColText);
-            block.Margin = new Thickness(0, 16, 0, 6);
+            block.Margin = new Thickness(0, 14, 0, 6);
             return block;
         }
 

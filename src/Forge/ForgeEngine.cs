@@ -42,10 +42,55 @@ namespace DofuxyaManager.Forge
 
         public static Chances For(int value, int bonus, int max)
         {
-            if (max <= 0) return NoMax;
-            if (value >= max || value + bonus > max) return Over;
+            switch (Case(value, bonus, max))
+            {
+                case "sans_max": return NoMax;
+                case "depasse": return Over;
+                case "f<80": return Below80;
+                case "f80-95": return From80To95;
+                default: return From95;
+            }
+        }
+
+        // Case du modele : position de la ligne par rapport a son maximum.
+        public static string Case(int value, int bonus, int max)
+        {
+            if (max <= 0) return "sans_max";
+            if (value >= max || value + bonus > max) return "depasse";
             double f = Math.Max(0, value) / (double)max;
-            return f < 0.8 ? Below80 : f < 0.95 ? From80To95 : From95;
+            return f < 0.8 ? "f<80" : f < 0.95 ? "f80-95" : "f>=95";
+        }
+
+        // Chances apprises en direct : le modele (equivalent de 200 passes) corrige par tes passes de toutes les
+        // sessions (forgemagie.json), puis par celles de l'objet en cours (equivalent de 30 passes). Une passe
+        // dont la rune est estimee (echec) compte aussi.
+        public static Chances Learned(int value, int bonus, int max, ForgeStore store, ForgeSession session)
+        {
+            Chances prior = For(value, bonus, max);
+            string key = Case(value, bonus, max);
+            int[] global = null;
+            if (store != null) store.Observed.TryGetValue(key, out global);
+            prior = Blend(prior, global, 200);
+            if (session != null)
+            {
+                int[] own = new int[3];
+                foreach (ForgePass pass in session.Passes) if (pass.Case == key) own[(int)pass.Outcome]++;
+                prior = Blend(prior, own, 30);
+            }
+            return prior;
+        }
+
+        private static Chances Blend(Chances prior, int[] counts, double weight)
+        {
+            if (counts == null) return prior;
+            int n = counts[0] + counts[1] + counts[2];
+            if (n == 0) return prior;
+            return new Chances
+            {
+                Critical = (prior.Critical * weight + counts[0]) / (weight + n),
+                Neutral = (prior.Neutral * weight + counts[1]) / (weight + n),
+                Failure = (prior.Failure * weight + counts[2]) / (weight + n),
+            };
         }
 
         // Exo (PA, PM, PO… absents de l'objet) : seul un succes critique compte ; Ankama annonce au moins 1 %.
@@ -77,6 +122,10 @@ namespace DofuxyaManager.Forge
         [JsonPropertyName("marge")] public int DefaultMargin { get; set; } = 1;
         [JsonPropertyName("prix")] public Dictionary<int, long> Prices { get; set; } = new Dictionary<int, long>();
         [JsonPropertyName("objets")] public Dictionary<int, ItemGoal> Items { get; set; } = new Dictionary<int, ItemGoal>();
+        // Stock de chaque rune (saisi, puis decompte a chaque passe) ; absent = inconnu.
+        [JsonPropertyName("stock")] public Dictionary<int, int> Stock { get; set; } = new Dictionary<int, int>();
+        // Issues observees par case du modele : [succes critiques, neutres, echecs] (apprentissage des chances).
+        [JsonPropertyName("observe")] public Dictionary<string, int[]> Observed { get; set; } = new Dictionary<string, int[]>();
 
         private static string Path { get { return System.IO.Path.Combine(AppPaths.DataFolder, "forgemagie.json"); } }
 
@@ -115,6 +164,26 @@ namespace DofuxyaManager.Forge
             long price;
             return Prices.TryGetValue(runeId, out price) ? price : 0;
         }
+
+        // Stock connu de la rune, ou -1 s'il n'est pas saisi.
+        public int StockOf(int runeId)
+        {
+            int count;
+            return Stock.TryGetValue(runeId, out count) ? count : -1;
+        }
+
+        // Une passe observee : decompte la rune (si son stock est connu) et apprend l'issue.
+        public void Record(ForgePass pass)
+        {
+            if (pass.Rune != null && Stock.ContainsKey(pass.Rune.Id)) Stock[pass.Rune.Id] = Math.Max(0, Stock[pass.Rune.Id] - 1);
+            if (pass.Case != null)
+            {
+                int[] counts;
+                if (!Observed.TryGetValue(pass.Case, out counts)) Observed[pass.Case] = counts = new int[3];
+                counts[(int)pass.Outcome]++;
+            }
+            Save();
+        }
     }
 
     // ---------- Conseil ----------
@@ -132,6 +201,7 @@ namespace DofuxyaManager.Forge
         public string Status = "";          // « Jet presque parfait », « Objectif atteint »…
         public readonly List<string> Plan = new List<string>();
         public long PlanCost;               // kamas esperes pour finir le plan (runes sans prix non comptees)
+        public int Stock = -1;              // stock connu de la rune conseillee (-1 : non saisi)
         public readonly List<string> Warnings = new List<string>();
     }
 
@@ -160,12 +230,22 @@ namespace DofuxyaManager.Forge
             return Math.Min(store.DefaultMargin, TargetOf(goal, line) / 4);
         }
 
-        public static Advice Advise(ForgePanel panel, ItemGoal goal, ForgeStore store)
+        public static Advice Advise(ForgePanel panel, ItemGoal goal, ForgeStore store, ForgeSession session = null)
         {
             Advice advice = new Advice();
             ForgeCatalog catalog = ForgeCatalog.Instance;
             double reliquat = panel.Reliquat ?? 0;
             if (!panel.Reliquat.HasValue) advice.Warnings.Add("Reliquat non lu : compté à 0.");
+            // Lignes de l'objet absentes du tableau (barre de defilement) : non lues, donc ignorees par le conseil.
+            if (session != null && session.Item != null)
+            {
+                int hidden = 0;
+                foreach (int[] own in session.Item.Lines)
+                {
+                    if (!panel.Lines.Exists(delegate(ForgeLine l) { return l.Effect != null && l.Effect.Id == own[0]; })) hidden++;
+                }
+                if (hidden > 0) advice.Warnings.Add(hidden + " ligne(s) de l'objet hors vue : fais défiler le tableau pour qu'elles soient lues.");
+            }
 
             List<ForgeLine> needs = new List<ForgeLine>();
             foreach (ForgeLine line in panel.Lines)
@@ -197,12 +277,13 @@ namespace DofuxyaManager.Forge
                 {
                     ForgeCatalog.Rune rune = runes[i];
                     if (line.Value + rune.Bonus > target && i > 0) continue;
+                    if (store.StockOf(rune.Id) == 0) continue;   // plus de cette rune
                     Candidate c = new Candidate();
                     c.Line = line;
                     c.Rune = rune;
                     c.Cell = i;
                     c.Weight = rune.Bonus * line.Effect.Weight;
-                    c.Chances = ForgeModel.For(line.Value, rune.Bonus, line.Max);
+                    c.Chances = ForgeModel.Learned(line.Value, rune.Bonus, line.Max, store, session);
                     c.Safe = c.Weight <= reliquat + 1e-9;
                     c.Missing = (target - line.Value) * line.Effect.Weight;
                     // Rune sure d'abord (le plus de poids gagne par passe) ; sinon la plus legere (le moins de risque).
@@ -212,13 +293,48 @@ namespace DofuxyaManager.Forge
             }
             if (best == null)
             {
-                advice.Status = "Aucune rune connue pour les lignes à monter.";
+                advice.Status = "Aucune rune disponible pour les lignes à monter (stock épuisé ?).";
                 return advice;
+            }
+            // Aucune rune sure : avant de prendre le risque, monter une ligne sacrifiable restee a 0 (un echec aura de
+            // quoi puiser ailleurs que dans les lignes visees), si sa rune n'est pas plus lourde que celle du risque.
+            if (!best.Safe)
+            {
+                Candidate tampon = Tampon(panel, goal, store, session, catalog, reliquat, best.Weight);
+                if (tampon != null)
+                {
+                    Fill(advice, tampon, reliquat, store);
+                    advice.Reason = "Tampon : on monte d'abord « " + tampon.Line.Effect.Name + " » (sacrifiable, à 0) avant une rune risquée. "
+                        + advice.Reason;
+                    advice.Status = needs.Count + " ligne(s) à monter.";
+                    MakePlan(advice, panel, goal, store, catalog);
+                    return advice;
+                }
             }
             Fill(advice, best, reliquat, store);
             advice.Status = needs.Count == 1 ? "Dernière ligne à monter." : needs.Count + " lignes à monter.";
             MakePlan(advice, panel, goal, store, catalog);
             return advice;
+        }
+
+        private static Candidate Tampon(ForgePanel panel, ItemGoal goal, ForgeStore store, ForgeSession session,
+            ForgeCatalog catalog, double reliquat, double riskWeight)
+        {
+            foreach (ForgeLine line in panel.Lines)
+            {
+                if (line.Effect == null || line.Value > 0 || GoalOf(goal, line).Role != LineRole.Sacrifice) continue;
+                List<ForgeCatalog.Rune> runes = RunesOf(catalog, line.Effect.Id);
+                if (runes.Count == 0 || store.StockOf(runes[0].Id) == 0) continue;
+                double weight = runes[0].Bonus * line.Effect.Weight;
+                if (weight > riskWeight) continue;
+                return new Candidate
+                {
+                    Line = line, Rune = runes[0], Cell = 0, Weight = weight,
+                    Chances = ForgeModel.Learned(line.Value, runes[0].Bonus, line.Max, store, session),
+                    Safe = weight <= reliquat + 1e-9,
+                };
+            }
+            return null;
         }
 
         private sealed class Candidate
@@ -264,6 +380,8 @@ namespace DofuxyaManager.Forge
             long price = store.Price(c.Rune.Id);
             if (price > 0 && c.Chances.Success > 0)
                 advice.Reason += " Coût espéré : " + Kamas((long)(price / c.Chances.Success)) + " par réussite.";
+            advice.Stock = store.StockOf(c.Rune.Id);
+            if (advice.Stock >= 0 && advice.Stock <= 3) advice.Warnings.Add("Plus que " + advice.Stock + " " + ShortName(c.Rune) + " en stock.");
         }
 
         private static Advice AdviseExo(Advice advice, ForgePanel panel, ItemGoal goal, ForgeCatalog catalog, double reliquat, ForgeStore store)
@@ -278,6 +396,7 @@ namespace DofuxyaManager.Forge
             ForgeCatalog.Rune rune = runes[0];
             advice.Rune = rune;
             advice.Chances = ForgeModel.Exo();
+            advice.Stock = store.StockOf(rune.Id);
             advice.Weight = rune.Bonus * effect.Weight;
             advice.Safe = advice.Weight <= reliquat + 1e-9;
             advice.Title = ShortName(rune) + " (exo " + effect.Name + ")";
@@ -356,6 +475,7 @@ namespace DofuxyaManager.Forge
         public ForgeCatalog.Rune Rune;       // rune reconnue a son bonus, ou rune conseillee (estimee) sur un echec
         public bool Estimated;
         public Outcome Outcome;
+        public string Case;                  // case du modele avant la passe (apprentissage), null si inconnue
         public double? ReliquatBefore, ReliquatAfter;
         public string Detail = "";
     }
@@ -392,7 +512,20 @@ namespace DofuxyaManager.Forge
             return s.ToString();
         }
 
-        // Nouvel etat lu. Renvoie la passe deduite (ou null). Un etat n'est retenu qu'une fois lu deux fois de suite.
+        // Nouvel etat lu sur une image deja stable (ForgeWatcher attend la fin de l'animation) : retenu tout de suite.
+        public ForgePass Commit(ForgePanel panel)
+        {
+            if (Panel == null || Signature(panel) == Signature(Panel)) { Panel = panel; return null; }
+            ForgePanel before = Panel;
+            Panel = panel;
+            pending = null;
+            ForgePass pass = Compare(before, panel);
+            if (pass != null) Passes.Add(pass);
+            return pass;
+        }
+
+        // Nouvel etat lu (essais sur captures). Renvoie la passe deduite (ou null). Un etat n'est retenu qu'une fois
+        // lu deux fois de suite.
         public ForgePass Update(ForgePanel panel)
         {
             if (Panel == null)
@@ -434,6 +567,8 @@ namespace DofuxyaManager.Forge
                 pass.Outcome = losses.Count == 0 ? Outcome.Critical : Outcome.Neutral;
                 pass.Rune = ForgeCatalog.Instance.RunesFor(gained.Effect.Id).Find(delegate(ForgeCatalog.Rune r) { return r.Bonus == gain; });
                 if (pass.Rune == null) { pass.Rune = LastAdvice != null ? LastAdvice.Rune : null; pass.Estimated = true; }
+                ForgeLine old = before.Lines.Find(delegate(ForgeLine l) { return l.Effect != null && l.Effect.Id == gained.Effect.Id; });
+                if (pass.Rune != null) pass.Case = ForgeModel.Case(old != null ? old.Value : 0, pass.Rune.Bonus, gained.Max);
             }
             else
             {
@@ -441,6 +576,8 @@ namespace DofuxyaManager.Forge
                 pass.Rune = LastAdvice != null ? LastAdvice.Rune : null;
                 pass.Effect = LastAdvice != null && LastAdvice.Line != null ? LastAdvice.Line.Effect : null;
                 pass.Estimated = true;
+                if (gains.Count == 0 && LastAdvice != null && LastAdvice.Line != null && LastAdvice.Rune != null)
+                    pass.Case = ForgeModel.Case(LastAdvice.Line.Value, LastAdvice.Rune.Bonus, LastAdvice.Line.Max);
                 if (gains.Count > 1) pass.Detail += " (plusieurs runes entre deux lectures)";
             }
             return pass;

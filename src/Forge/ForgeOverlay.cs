@@ -51,6 +51,10 @@ namespace DofuxyaManager.Forge
             IsHitTestVisible = false;
             Title = "Dofuxya - forgemagie";
             Content = canvas;
+            // Suit le jeu de pres : cachee des que le jeu n'est plus au premier plan, deplacee avec lui.
+            System.Windows.Threading.DispatcherTimer follow = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(200) };
+            follow.Tick += delegate { Follow(); };
+            follow.Start();
             SourceInitialized += delegate
             {
                 handle = new WindowInteropHelper(this).Handle;
@@ -67,7 +71,9 @@ namespace DofuxyaManager.Forge
             if (!newState.Visible) { Hide(); return; }
             if (!IsVisible) Show();
             Follow();
-            Draw();
+            // Passe en cours de lecture : l'ancien conseil s'estompe jusqu'au suivant (quelques dixiemes de seconde).
+            canvas.Opacity = newState.Busy ? 0.3 : 1;
+            if (!newState.Busy) Draw();
         }
 
         // Suit la fenetre du jeu ; cachee si le jeu n'est plus au premier plan (appele regulierement).

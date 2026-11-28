@@ -65,7 +65,7 @@ namespace DofuxyaManager.Forge
     // lit le tableau et l'historique. Une ligne ambigue n'est jamais devinee : elle est ecartee et signalee.
     internal static class ForgeReader
     {
-        private sealed class Anchor
+        internal sealed class Anchor
         {
             public string Text;
             public RectangleF Box;
@@ -73,8 +73,21 @@ namespace DofuxyaManager.Forge
             public float CenterY { get { return Box.Y + Box.Height / 2; } }
         }
 
-        // null si aucun atelier n'est visible.
-        public static ForgePanel Read(Bitmap window)
+        // Geometrie de l'atelier, reperee une fois par la reconnaissance de Windows puis reutilisee a chaque lecture
+        // rapide (coordonnees de la fenetre).
+        internal sealed class Layout
+        {
+            public RectangleF Min, Max, Effets, Ra;
+            public RectangleF? Modif;
+            public float PaX, Step, H, U;
+            public Rectangle Table, History, ReliquatZone, Values;
+            public string Profession = "";
+            public Size Client;
+            internal List<Anchor> Words;
+        }
+
+        // Reperes de l'atelier dans une capture de la fenetre, ou null s'il n'est pas ouvert.
+        public static Layout Locate(Bitmap window)
         {
             List<Anchor> words = new List<Anchor>();
             foreach (KeyValuePair<string, RectangleF> w in ScreenReader.WindowsWords(window))
@@ -89,31 +102,119 @@ namespace DofuxyaManager.Forge
             Anchor effets = SameRow(words, min, "Effets");
             if (max == null || ra == null || effets == null) return null;
 
-            ForgePanel panel = new ForgePanel();
+            Layout layout = new Layout { Words = words, Client = window.Size };
+            layout.Min = min.Box;
+            layout.Max = max.Box;
+            layout.Effets = effets.Box;
+            layout.Ra = ra.Box;
+            if (modif != null) layout.Modif = modif.Box;
             float h = min.Box.Height, u = ra.CenterX - min.CenterX;
             float step = pa != null ? ra.CenterX - pa.CenterX : u * 0.09f;
-            float paX = pa != null ? pa.CenterX : ra.CenterX - step;
+            layout.H = h;
+            layout.U = u;
+            layout.Step = step;
+            layout.PaX = pa != null ? pa.CenterX : ra.CenterX - step;
 
             Anchor job = words.Find(delegate(Anchor a) { return a.Text.Length > 5 && a.Text == a.Text.ToUpperInvariant()
                 && (a.Text.EndsWith("MAGE") || a.Text.EndsWith("MAGIE")) && Math.Abs(a.Box.X - min.Box.X + u * 0.42f) < u * 0.2f; });
-            if (job != null) panel.Profession = job.Text;
+            if (job != null) layout.Profession = job.Text;
             Anchor clear = words.Find(delegate(Anchor a) { return a.Text == "VIDER"; });
 
             // Tableau : sous l'en-tete, de « Min » a la colonne Ra.
             int top = (int)(min.Box.Bottom + h * 0.4f);
             int bottom = clear != null ? (int)clear.Box.Y : (int)Math.Min(window.Height, top + u * 1.3f);
-            Rectangle table = Clip(Rectangle.FromLTRB((int)(min.Box.X - u * 0.06f), top, (int)(ra.Box.Right + step * 0.9f), bottom), window);
-            panel.Table = table;
-            ReadTable(window, table, panel, min, max, effets, modif, paX, step, h);
-
+            layout.Table = Clip(Rectangle.FromLTRB((int)(min.Box.X - u * 0.06f), top, (int)(ra.Box.Right + step * 0.9f), bottom), window);
+            // Colonnes relues a chaque passe : valeur et libelle, pastille « Modif. ».
+            int valuesRight = modif != null ? (int)(modif.Box.Right + step * 0.5f) : (int)(layout.PaX - step * 1.6f);
+            layout.Values = Clip(Rectangle.FromLTRB((int)(effets.Box.X - step * 0.8f), top, valuesRight, bottom), window);
             // Historique : a gauche du tableau, du nom de l'objet a « VIDER L'HISTORIQUE ».
-            Rectangle history = Clip(Rectangle.FromLTRB((int)(min.Box.X - u * 0.6f), (int)(min.Box.Y - h * 1.6f),
+            layout.History = Clip(Rectangle.FromLTRB((int)(min.Box.X - u * 0.6f), (int)(min.Box.Y - h * 1.6f),
                 (int)(min.Box.X - u * 0.065f), clear != null ? (int)(clear.Box.Y - h * 0.3f) : bottom), window);
-            ReadHistory(window, history, panel);
-
             // Reliquat : « reliquat : 2,6 » au-dessus du tableau.
-            panel.Reliquat = ReadReliquat(window, words);
+            Anchor reliquat = words.Find(delegate(Anchor a) { return a.Text.StartsWith("reliquat", StringComparison.OrdinalIgnoreCase) && a.Box.Y < min.Box.Y; });
+            if (reliquat != null)
+            {
+                layout.ReliquatZone = Clip(Rectangle.FromLTRB((int)(reliquat.Box.X - h * 0.3f), (int)(reliquat.Box.Y - h * 0.6f),
+                    (int)(reliquat.Box.Right + h * 5), (int)(reliquat.Box.Bottom + h * 0.6f)), window);
+            }
+            return layout;
+        }
+
+        // Lecture complete (reperes, tableau, historique, reliquat) ; null si aucun atelier n'est visible.
+        public static ForgePanel Read(Bitmap window)
+        {
+            Layout layout = Locate(window);
+            return layout == null ? null : Read(window, layout);
+        }
+
+        public static ForgePanel Read(Bitmap window, Layout layout)
+        {
+            ForgePanel panel = new ForgePanel { Profession = layout.Profession, Table = layout.Table };
+            ReadTable(window, layout, panel);
+            ReadHistory(window, layout.History, panel);
+            panel.Reliquat = ReadReliquat(window, layout.Words);
             if (panel.Reliquat == null) panel.Warnings.Add("reliquat non lu");
+            return panel;
+        }
+
+        // Lecture rapide apres une passe : seulement la colonne des valeurs, les pastilles et le reliquat ; min, max,
+        // lignes et cases viennent de l'etat connu (meme objet). null si l'atelier ne correspond plus (ligne apparue
+        // ou disparue, libelle different, reliquat illisible) : il faut alors une lecture complete.
+        // Pourquoi la derniere lecture rapide a ete refusee (journal et essais).
+        public static string FastFailure = "";
+
+        public static ForgePanel ReadFast(Bitmap window, Layout layout, ForgePanel known)
+        {
+            FastFailure = "";
+            PaddleOcr engine = ScreenReader.PaddleEngine();
+            if (engine == null || known == null || known.Lines.Count == 0 || layout.Values.Width < 30 || layout.ReliquatZone.Width < 10) return null;
+            List<PaddleOcr.Line> found;
+            // Reliquat lu en meme temps que les valeurs (zones decoupees d'abord : une image ne se partage pas entre fils).
+            Bitmap reliquatCrop = window.Clone(layout.ReliquatZone, PixelFormat.Format24bppRgb);
+            System.Threading.Tasks.Task<double?> reliquatTask = System.Threading.Tasks.Task.Run(delegate
+            {
+                using (reliquatCrop) return ReliquatFrom(engine.Read(reliquatCrop, 320));
+            });
+            using (Bitmap crop = window.Clone(layout.Values, PixelFormat.Format24bppRgb)) found = engine.Read(crop, 320);
+            double? reliquatRead = reliquatTask.Result;
+
+            ForgePanel panel = new ForgePanel { Profession = known.Profession, ItemName = known.ItemName, Table = known.Table };
+            Dictionary<ForgeLine, ForgeLine> fresh = new Dictionary<ForgeLine, ForgeLine>();
+            foreach (PaddleOcr.Line part in found)
+            {
+                if (part.Score < 0.5) continue;
+                string text = part.Text.Trim();
+                float cy = layout.Values.Y + Cy(part), x = layout.Values.X + part.Box.X + part.Box.Width / 2f;
+                ForgeLine owner = null;
+                foreach (ForgeLine line in known.Lines)
+                {
+                    float rowY = line.Row.Y + line.Row.Height / 2f;
+                    if (Math.Abs(rowY - cy) < layout.H * 1.3f) { owner = line; break; }
+                }
+                Match m = ValueLabel.Match(text), zero = ZeroLabel.Match(text);
+                bool isModif = layout.Modif.HasValue && Signed.IsMatch(text) && Math.Abs(x - (layout.Modif.Value.X + layout.Modif.Value.Width / 2)) < layout.Step * 1.2f;
+                if (!isModif && !m.Success && !zero.Success) continue;
+                if (owner == null) { FastFailure = "texte sur une rangée inconnue : " + text; return null; }   // ligne apparue
+                ForgeLine line2;
+                if (!fresh.TryGetValue(owner, out line2))
+                {
+                    line2 = new ForgeLine { Effect = owner.Effect, Label = owner.Label, Min = owner.Min, Max = owner.Max, Percent = owner.Percent, Row = owner.Row, Cells = owner.Cells, Value = int.MinValue };
+                    fresh[owner] = line2;
+                }
+                if (isModif) { line2.Modif = Int(text); continue; }
+                string label = m.Success ? m.Groups[3].Value.Trim() : zero.Groups[2].Value.Trim();
+                ForgeCatalog.Effect effect = ForgeCatalog.Instance.FindEffect(label, m.Success ? m.Groups[2].Value == "%" : zero.Groups[1].Value == "%");
+                if (owner.Effect != null && effect != null && effect.Id != owner.Effect.Id) { FastFailure = "autre ligne à la place de " + owner.Label; return null; }
+                line2.Value = m.Success ? Int(m.Groups[1].Value) : 0;
+            }
+            foreach (ForgeLine line in known.Lines)
+            {
+                ForgeLine read;
+                if (!fresh.TryGetValue(line, out read) || read.Value == int.MinValue) { FastFailure = "valeur non lue : " + line.Label; return null; }
+                panel.Lines.Add(read);
+            }
+            panel.Reliquat = reliquatRead;
+            if (panel.Reliquat == null) { FastFailure = "reliquat non lu"; return null; }
             return panel;
         }
 
@@ -138,9 +239,12 @@ namespace DofuxyaManager.Forge
         private static readonly Regex Number = new Regex(@"^-?\d{1,5}$");
         private static readonly Regex Signed = new Regex(@"^[+-]\d{1,4}$");
 
-        private static void ReadTable(Bitmap window, Rectangle table, ForgePanel panel, Anchor min, Anchor max,
-            Anchor effets, Anchor modif, float paX, float step, float h)
+        private static void ReadTable(Bitmap window, Layout layout, ForgePanel panel)
         {
+            Rectangle table = layout.Table;
+            RectangleF min = layout.Min, max = layout.Max, effets = layout.Effets;
+            RectangleF? modif = layout.Modif;
+            float paX = layout.PaX, step = layout.Step, h = layout.H;
             PaddleOcr engine = ScreenReader.PaddleEngine();
             if (engine == null || table.Width < 50 || table.Height < 20)
             {
@@ -173,21 +277,21 @@ namespace DofuxyaManager.Forge
                     string text = part.Text.Trim();
                     y0 = Math.Min(y0, table.Y + part.Box.Y);
                     y1 = Math.Max(y1, table.Y + part.Box.Bottom);
-                    if (Number.IsMatch(text) && Math.Abs(x - min.CenterX) < step * 0.8f) { line.Min = Int(text); hasMin = true; }
-                    else if (Number.IsMatch(text) && Math.Abs(x - max.CenterX) < step * 0.8f) { line.Max = Int(text); hasMax = true; }
-                    else if (modif != null && Signed.IsMatch(text) && Math.Abs(x - modif.CenterX) < step * 1.2f) line.Modif = Int(text);
-                    else if (!hasValue && table.X + part.Box.X < (modif != null ? modif.Box.X : paX - step * 2))
+                    if (Number.IsMatch(text) && Math.Abs(x - (min.X + min.Width / 2)) < step * 0.8f) { line.Min = Int(text); hasMin = true; }
+                    else if (Number.IsMatch(text) && Math.Abs(x - (max.X + max.Width / 2)) < step * 0.8f) { line.Max = Int(text); hasMax = true; }
+                    else if (modif.HasValue && Signed.IsMatch(text) && Math.Abs(x - (modif.Value.X + modif.Value.Width / 2)) < step * 1.2f) line.Modif = Int(text);
+                    else if (!hasValue && table.X + part.Box.X < (modif.HasValue ? modif.Value.X : paX - step * 2))
                     {
                         Match m = ValueLabel.Match(text);
                         Match zero = ZeroLabel.Match(text);
-                        if (m.Success && table.X + part.Box.Right > effets.Box.X)
+                        if (m.Success && table.X + part.Box.Right > effets.X)
                         {
                             line.Value = Int(m.Groups[1].Value);
                             line.Percent = m.Groups[2].Value == "%";
                             line.Label = m.Groups[3].Value.Trim();
                             hasValue = true;
                         }
-                        else if (zero.Success && table.X + part.Box.Right > effets.Box.X)
+                        else if (zero.Success && table.X + part.Box.Right > effets.X)
                         {
                             // « 0 Prospection » lu « o Prospection » : seul cas ou la valeur n'est pas un chiffre.
                             line.Value = 0;
@@ -392,6 +496,34 @@ namespace DofuxyaManager.Forge
             return double.Parse(chosen.Replace(',', '.'), CultureInfo.InvariantCulture);
         }
 
+        // Reliquat lu par PP-OCRv5 sur la seule zone « reliquat : 2,6 » (lecture rapide).
+        private static readonly Regex ReliquatEnd = new Regex(@"(\d{1,4}(?:[.,]\d{1,2})?)\s*$");
+
+        private static double? ReadReliquatZone(Bitmap window, Rectangle zone)
+        {
+            PaddleOcr engine = ScreenReader.PaddleEngine();
+            if (engine == null || zone.Width < 10 || zone.Height < 8) return null;
+            List<PaddleOcr.Line> found;
+            using (Bitmap crop = window.Clone(zone, PixelFormat.Format24bppRgb)) found = engine.Read(crop, 320);
+            return ReliquatFrom(found);
+        }
+
+        private static double? ReliquatFrom(List<PaddleOcr.Line> found)
+        {
+            // Les morceaux peu surs (icone de rune voisine lue comme une lettre) sont ignores ; le reste doit etre net.
+            StringBuilder text = new StringBuilder();
+            foreach (PaddleOcr.Line line in found)
+            {
+                if (line.Score >= 0.75) text.Append(line.Text).Append(' ');
+            }
+            string all = text.ToString().Trim();
+            int at = all.IndexOf("reliquat", StringComparison.OrdinalIgnoreCase);
+            if (at < 0) return null;
+            Match m = ReliquatEnd.Match(all.Substring(at + 8).Trim(' ', ':', '.'));
+            if (!m.Success) return null;
+            return double.Parse(m.Groups[1].Value.Replace(',', '.'), CultureInfo.InvariantCulture);
+        }
+
         private static byte[] Pixels(Bitmap image, out int stride)
         {
             BitmapData data = image.LockBits(new Rectangle(0, 0, image.Width, image.Height), ImageLockMode.ReadOnly,
@@ -419,8 +551,20 @@ namespace DofuxyaManager.Forge
                 using (Bitmap source = new Bitmap(args[i]))
                 using (Bitmap image = source.Clone(new Rectangle(0, 0, source.Width, source.Height), PixelFormat.Format32bppArgb))
                 {
-                    ForgePanel panel = Read(image);
+                    Layout layout = Locate(image);
+                    long locate = clock.ElapsedMilliseconds;
+                    ForgePanel panel = layout != null ? Read(image, layout) : null;
                     if (panel == null) { report.AppendLine("pas d'atelier"); continue; }
+                    long full = clock.ElapsedMilliseconds;
+                    ScreenReader.PaddleEngine();
+                    System.Diagnostics.Stopwatch fastClock = System.Diagnostics.Stopwatch.StartNew();
+                    ForgePanel fast = ReadFast(image, layout, panel);
+                    long fastMs = fastClock.ElapsedMilliseconds;
+                    fastClock.Restart();
+                    ReadFast(image, layout, panel);
+                    report.AppendLine("repérage " + locate + " ms, lecture complète " + (full - locate) + " ms, lecture rapide "
+                        + fastMs + " ms puis " + fastClock.ElapsedMilliseconds + " ms : "
+                        + (fast == null ? "ÉCHEC (" + FastFailure + ")" : ForgeSession.Signature(fast) == ForgeSession.Signature(panel) ? "identique" : "DIFFÉRENTE " + ForgeSession.Signature(fast) + " / " + ForgeSession.Signature(panel)));
                     report.AppendLine("lu en " + clock.ElapsedMilliseconds + " ms · " + panel.Profession + " · reliquat "
                         + (panel.Reliquat.HasValue ? panel.Reliquat.Value.ToString(CultureInfo.InvariantCulture) : "?")
                         + (panel.ItemName.Length > 0 ? " · objet « " + panel.ItemName + " »" : ""));

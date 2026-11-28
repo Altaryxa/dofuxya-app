@@ -13,8 +13,8 @@ using Microsoft.ML.OnnxRuntime.Tensors;
 namespace DofuxyaManager
 {
     // Reconnaissance de texte PP-OCRv5 (PaddleOCR, modeles ONNX sous licence Apache-2.0, voir assets\ocr) : un
-    // modele repere les lignes de texte, un second lit chaque ligne. Tout est local, sur 2 fils de calcul au plus
-    // (le jeu garde la main). Sert a la lecture d'ecran (zones utiles) ; --essai-ocr la compare a Windows.
+    // modele repere les lignes de texte, un second lit chaque ligne. Tout est local, sur 4 fils de calcul au plus
+    // (moitie des coeurs). Sert a la lecture d'ecran (zones utiles) ; --essai-ocr la compare a Windows.
     internal sealed class PaddleOcr : IDisposable
     {
         public class Line
@@ -57,7 +57,8 @@ namespace DofuxyaManager
         private PaddleOcr(byte[] detModel, byte[] recModel)
         {
             SessionOptions options = new SessionOptions();
-            options.IntraOpNumThreads = Math.Min(2, Environment.ProcessorCount);
+            // 4 fils au plus (moitie des coeurs) : le conseil arrive vite, le jeu garde la main.
+            options.IntraOpNumThreads = Math.Max(1, Math.Min(4, Environment.ProcessorCount / 2));
             options.InterOpNumThreads = 1;
             det = new InferenceSession(detModel, options);
             rec = new InferenceSession(recModel, options);
@@ -92,17 +93,24 @@ namespace DofuxyaManager
         // minSide : agrandissement avant detection (736 pour un tableau de petits chiffres, 480 pour le chat).
         public List<Line> Read(Bitmap image, int minSide)
         {
+            List<Rectangle> boxes = Detect(image, minSide);
             List<Line> lines = new List<Line>();
-            foreach (Rectangle box in Detect(image, minSide))
+            List<Bitmap> crops = new List<Bitmap>();
+            try
             {
-                using (Bitmap crop = image.Clone(box, PixelFormat.Format24bppRgb))
+                foreach (Rectangle box in boxes) crops.Add(image.Clone(box, PixelFormat.Format24bppRgb));
+                double[] scores;
+                string[] texts = RecognizeAll(crops, out scores);
+                for (int i = 0; i < boxes.Count; i++)
                 {
-                    double score;
-                    string text = Recognize(crop, out score);
                     // Apostrophes typographiques du jeu ramenees a l'apostrophe simple.
-                    text = text.Replace('’', '\'').Replace('‘', '\'').Trim();
-                    if (text.Length > 0) lines.Add(new Line { Text = text, Score = score, Box = box });
+                    string text = texts[i].Replace('’', '\'').Replace('‘', '\'').Trim();
+                    if (text.Length > 0) lines.Add(new Line { Text = text, Score = scores[i], Box = boxes[i] });
                 }
+            }
+            finally
+            {
+                foreach (Bitmap crop in crops) crop.Dispose();
             }
             // Ordre de lecture : de haut en bas, puis de gauche a droite sur une meme rangee.
             lines.Sort(delegate(Line a, Line b)
@@ -125,22 +133,23 @@ namespace DofuxyaManager
             int w = Math.Max(32, (int)Math.Round(image.Width * scale / 32) * 32);
             int h = Math.Max(32, (int)Math.Round(image.Height * scale / 32) * 32);
 
-            DenseTensor<float> input = new DenseTensor<float>(new[] { 1, 3, h, w });
+            float[] buffer = new float[3 * h * w];
             using (Bitmap resized = Resize(image, w, h))
             {
                 // Comme PaddleOCR : image BGR, moyenne et ecart type d'ImageNet.
                 float[] mean = { 0.485f, 0.456f, 0.406f }, std = { 0.229f, 0.224f, 0.225f };
                 byte[] bgr = Pixels(resized);
-                int stride = PixelStride(resized);
+                int stride = PixelStride(resized), plane = h * w;
                 for (int y = 0; y < h; y++)
                 {
                     for (int x = 0; x < w; x++)
                     {
-                        int i = y * stride + x * 3;
-                        for (int c = 0; c < 3; c++) input[0, c, y, x] = (bgr[i + c] / 255f - mean[c]) / std[c];
+                        int i = y * stride + x * 3, o = y * w + x;
+                        for (int c = 0; c < 3; c++) buffer[c * plane + o] = (bgr[i + c] / 255f - mean[c]) / std[c];
                     }
                 }
             }
+            DenseTensor<float> input = new DenseTensor<float>(buffer, new[] { 1, 3, h, w });
             float[] map;
             using (IDisposableReadOnlyCollection<DisposableNamedOnnxValue> output =
                 det.Run(new[] { NamedOnnxValue.CreateFromTensor(det.InputMetadata.Keys.First(), input) }))
@@ -197,52 +206,85 @@ namespace DofuxyaManager
 
         // ---------- Lecture d'une ligne (CTC) ----------
 
-        private string Recognize(Bitmap crop, out double score)
+        // Lecture de toutes les lignes reperees, par lots de largeurs voisines (un seul passage du modele par lot :
+        // bien plus rapide qu'une ligne a la fois).
+        private string[] RecognizeAll(List<Bitmap> crops, out double[] scores)
         {
-            int w = Math.Max(8, (int)Math.Ceiling(RecHeight * (double)crop.Width / crop.Height / 8) * 8);
-            DenseTensor<float> input = new DenseTensor<float>(new[] { 1, 3, RecHeight, w });
-            using (Bitmap resized = Resize(crop, w, RecHeight))
+            string[] texts = new string[crops.Count];
+            scores = new double[crops.Count];
+            int[] widths = new int[crops.Count];
+            List<int> order = new List<int>();
+            for (int i = 0; i < crops.Count; i++)
             {
-                byte[] bgr = Pixels(resized);
-                int stride = PixelStride(resized);
-                for (int y = 0; y < RecHeight; y++)
+                widths[i] = Math.Max(8, (int)Math.Ceiling(RecHeight * (double)crops[i].Width / crops[i].Height / 8) * 8);
+                order.Add(i);
+            }
+            order.Sort(delegate(int a, int b) { return widths[a].CompareTo(widths[b]); });
+            int start = 0;
+            while (start < order.Count)
+            {
+                // Lot : au plus 12 lignes, la plus large au plus 1,6 fois la plus etroite (peu de remplissage).
+                int end = start + 1;
+                while (end < order.Count && end - start < 12 && widths[order[end]] <= widths[order[start]] * 1.6 + 16) end++;
+                int batch = end - start, w = widths[order[end - 1]];
+                int plane = RecHeight * w;
+                float[] buffer = new float[batch * 3 * plane];
+                for (int b = 0; b < batch; b++)
                 {
-                    for (int x = 0; x < w; x++)
+                    int index = order[start + b];
+                    int own = widths[index];
+                    using (Bitmap resized = Resize(crops[index], own, RecHeight))
                     {
-                        int i = y * stride + x * 3;
-                        for (int c = 0; c < 3; c++) input[0, c, y, x] = (bgr[i + c] / 255f - 0.5f) / 0.5f;
+                        byte[] bgr = Pixels(resized);
+                        int stride = PixelStride(resized), offset = b * 3 * plane;
+                        for (int y = 0; y < RecHeight; y++)
+                        {
+                            for (int x = 0; x < own; x++)
+                            {
+                                int i = y * stride + x * 3, o = y * w + x;
+                                for (int c = 0; c < 3; c++) buffer[offset + c * plane + o] = (bgr[i + c] / 255f - 0.5f) / 0.5f;
+                            }
+                        }
                     }
                 }
-            }
-            StringBuilder text = new StringBuilder();
-            double total = 0;
-            int kept = 0;
-            using (IDisposableReadOnlyCollection<DisposableNamedOnnxValue> output =
-                rec.Run(new[] { NamedOnnxValue.CreateFromTensor(rec.InputMetadata.Keys.First(), input) }))
-            {
-                Tensor<float> probs = output.First().AsTensor<float>();
-                int steps = probs.Dimensions[1], classes = probs.Dimensions[2];
-                int previous = -1;
-                for (int t = 0; t < steps; t++)
+                DenseTensor<float> input = new DenseTensor<float>(buffer, new[] { batch, 3, RecHeight, w });
+                using (IDisposableReadOnlyCollection<DisposableNamedOnnxValue> output =
+                    rec.Run(new[] { NamedOnnxValue.CreateFromTensor(rec.InputMetadata.Keys.First(), input) }))
                 {
-                    int best = 0;
-                    float bestValue = float.MinValue;
-                    for (int c = 0; c < classes; c++)
+                    float[] data = output.First().AsTensor<float>().ToArray();
+                    int classes = characters.Length, steps = data.Length / batch / classes;
+                    for (int b = 0; b < batch; b++)
                     {
-                        float v = probs[0, t, c];
-                        if (v > bestValue) { bestValue = v; best = c; }
+                        int index = order[start + b];
+                        // Pas de temps utiles de cette ligne (le reste est le remplissage a droite).
+                        int useful = Math.Min(steps, Math.Max(1, (int)Math.Ceiling(steps * (double)widths[index] / w)));
+                        StringBuilder text = new StringBuilder();
+                        double total = 0;
+                        int kept = 0, previous = -1;
+                        for (int t = 0; t < useful; t++)
+                        {
+                            int baseIndex = (b * steps + t) * classes, best = 0;
+                            float bestValue = float.MinValue;
+                            for (int c = 0; c < classes; c++)
+                            {
+                                float v = data[baseIndex + c];
+                                if (v > bestValue) { bestValue = v; best = c; }
+                            }
+                            if (best != 0 && best != previous)
+                            {
+                                text.Append(characters[best]);
+                                total += bestValue;
+                                kept++;
+                            }
+                            previous = best;
+                        }
+                        texts[index] = text.ToString();
+                        scores[index] = kept > 0 ? total / kept : 0;
                     }
-                    if (best != 0 && best != previous && best < characters.Length)
-                    {
-                        text.Append(characters[best]);
-                        total += bestValue;
-                        kept++;
-                    }
-                    previous = best;
                 }
+                start = end;
             }
-            score = kept > 0 ? total / kept : 0;
-            return text.ToString();
+            return texts;
         }
 
         // ---------- Images ----------
