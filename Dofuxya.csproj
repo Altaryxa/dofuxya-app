@@ -41,6 +41,8 @@
          executee par ONNX Runtime (Microsoft, licence MIT). -->
     <EmbeddedResource Include="assets\ocr\ch_PP-OCRv5_det_mobile.onnx" LogicalName="ocr.det.onnx" />
     <EmbeddedResource Include="assets\ocr\latin_PP-OCRv5_rec_mobile.onnx" LogicalName="ocr.rec.onnx" />
+    <!-- Catalogue de la forgemagie (outils\catalogue-forge.mjs, donnees du jeu). -->
+    <EmbeddedResource Include="assets\forge\catalogue.json.gz" LogicalName="forge.catalogue.json.gz" />
     <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.22.0" />
   </ItemGroup>
 
