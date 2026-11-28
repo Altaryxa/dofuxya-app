@@ -210,7 +210,8 @@ namespace DofuxyaManager
                 + "Organise les fenêtres Dofus 3 et Dofus Retro : ordre d'initiative, titres, icônes, raccourcis.\n"
                 + "L'outil n'agit que sur les fenêtres : il n'envoie aucune touche ni aucun clic au jeu.\n\n"
                 + "Outil de fan, non affilié à Ankama. Dofus est une marque d'Ankama.\n"
-                + "Lecture de texte : PP-OCRv5 (PaddleOCR, licence Apache-2.0) et ONNX Runtime (Microsoft, licence MIT).\n\n"
+                + "Lecture de texte : PP-OCRv5 (PaddleOCR, licence Apache-2.0) et ONNX Runtime (Microsoft, licence MIT).\n"
+                + "Assistant de forgemagie adapté d'Assistant Forge (SiclUve, licence MIT).\n\n"
                 + "Un problème ? « Oui » copie un diagnostic à joindre à ton signalement.",
                 "À propos de Dofuxya", MessageBoxButton.YesNo, MessageBoxImage.Information, MessageBoxResult.No);
             if (answer == MessageBoxResult.Yes) CopyDiagnostic();

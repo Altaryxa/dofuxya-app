@@ -95,6 +95,18 @@ namespace DofuxyaManager
                         + "quêtes terminées (chat, notifications), sans rien envoyer au jeu. Si l'outil est lié au "
                         + "site, ce qui change y part tout seul, au plus une fois par minute. Les messages retenus "
                         + "sont notés dans evenements.txt ; aucune image n'est gardée."));
+                page.Children.Add(MakeOption("Assistant de forgemagie (atelier)", settings.ForgeAssistant, delegate(bool value)
+                    {
+                        settings.ForgeAssistant = value;
+                        settings.Save();
+                        if (!value) HideForge();
+                    }, "Quand l'atelier de forgemagie est ouvert dans la fenêtre Dofus au premier plan, l'outil le lit "
+                        + "(lignes, reliquat, historique), reconnaît l'objet et conseille la rune à passer : une fenêtre "
+                        + "transparente encadre la ligne et la case de la rune. Rien n'est envoyé au jeu."));
+                Button forgeButton = Ui.MakeButton("Réglages de la forgemagie…", false, ShowForgeWindow);
+                forgeButton.HorizontalAlignment = HorizontalAlignment.Left;
+                forgeButton.Margin = new Thickness(0, 0, 0, 12);
+                page.Children.Add(forgeButton);
             }
 
             AddSiteOptions(page);
@@ -116,7 +128,11 @@ namespace DofuxyaManager
             aboutButton.Margin = new Thickness(0, 0, 8, 8);
             tools.Children.Add(aboutButton);
             page.Children.Add(tools);
-            return page;
+            // La fenetre a une hauteur fixe : la page defile si elle est plus haute.
+            ScrollViewer scroll = new ScrollViewer();
+            scroll.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
+            scroll.Content = page;
+            return scroll;
         }
 
         // Titre de section : petites capitales vertes, pour se detacher des lignes de reglage.

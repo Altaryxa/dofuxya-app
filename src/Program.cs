@@ -18,6 +18,11 @@ namespace DofuxyaManager
         [STAThread]
         private static void Main(string[] args)
         {
+            if (args.Length >= 3 && args[0] == "--essai-surcouche")
+            {
+                Forge.ForgeOverlay.Test(args);
+                return;
+            }
             if (args.Length >= 3 && args[0] == "--essai-forge")
             {
                 Forge.ForgeReader.TestFiles(args);

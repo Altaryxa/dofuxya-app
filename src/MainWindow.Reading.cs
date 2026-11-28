@@ -45,13 +45,18 @@ namespace DofuxyaManager
         // et d'une fenetre en arriere-plan de temps en temps, en priorite basse pour laisser la main au jeu.
         private void AutoRead()
         {
-            if (!settings.ScreenReading || !settings.AutoReading) return;
-            AutoSendTick();
+            if (!settings.ScreenReading) return;
+            FollowForge();
+            if (!settings.AutoReading && !settings.ForgeAssistant) return;
+            if (settings.AutoReading) AutoSendTick();
             if (reading) return;
             GameWindow window = FindWindow(Native.GetForegroundWindow());
             if (window != null && (!window.IsNamed || window.IsRetro)) window = null;
-            GameWindow other = NextBackgroundWindow(window);
-            if (window == null && other == null) return;
+            GameWindow forgeWindow = settings.ForgeAssistant ? window : null;
+            if (!settings.AutoReading) window = null;
+            GameWindow other = settings.AutoReading ? NextBackgroundWindow(window) : null;
+            if (window == null && other == null && forgeWindow == null) return;
+            IntPtr forgeHandle = forgeWindow != null ? forgeWindow.Handle : IntPtr.Zero;
             reading = true;
             IntPtr handle = window != null ? window.Handle : IntPtr.Zero;
             string name = window != null ? window.Name : "";
@@ -61,12 +66,16 @@ namespace DofuxyaManager
             {
                 Reading result = null;
                 Reading otherResult = null;
+                Forge.ForgeState forge = null;
                 Thread.CurrentThread.Priority = ThreadPriority.BelowNormal;
                 System.Diagnostics.Stopwatch clock = System.Diagnostics.Stopwatch.StartNew();
                 try
                 {
-                    if (handle != IntPtr.Zero) result = watcher.Tick(handle, name);
-                    if (otherHandle != IntPtr.Zero) otherResult = watcher.Sweep(otherHandle, otherName);
+                    if (forgeHandle != IntPtr.Zero) forge = forgeWatcher.Tick(forgeHandle);
+                    // Atelier ouvert : la lecture des autres zones attend (le jeu garde la main).
+                    bool forgeOpen = forge != null ? forge.Visible : forgeWatcher.Session != null && forgeHandle != IntPtr.Zero && forgeVisible;
+                    if (!forgeOpen && handle != IntPtr.Zero) result = watcher.Tick(handle, name);
+                    if (!forgeOpen && otherHandle != IntPtr.Zero) otherResult = watcher.Sweep(otherHandle, otherName);
                 }
                 catch (Exception)
                 {
@@ -79,6 +88,7 @@ namespace DofuxyaManager
                 Dispatcher.BeginInvoke(new Action(delegate
                 {
                     reading = false;
+                    if (forge != null) ShowForge(forge);
                     NoteCost(ms, result != null || otherResult != null);
                     bool changed = Apply(window, result) | Apply(other, otherResult);
                     if (changed) RebuildRows();

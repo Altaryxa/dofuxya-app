@@ -514,6 +514,8 @@ namespace DofuxyaManager
         // dans reglages.txt.
         public bool ScreenReading;
         public bool AutoReading;
+        // Assistant de forgemagie (reserve, comme la lecture d'ecran) : « forgemagie=1 ».
+        public bool ForgeAssistant;
         // Adresse du site (« site=http://localhost:3000 » pour les essais).
         public string SiteUrl = "https://dofuxya.com";
         // Rappel de l'Almanax du jour (outil lie au site) et dernier jour rappele (aaaa-mm-jj).
@@ -558,6 +560,7 @@ namespace DofuxyaManager
                         else if (key == "agrandir_retro") AutoMaximizeRetro = value == "1";
                         else if (key == "lecture_ecran") ScreenReading = value == "1";
                         else if (key == "releve_auto") AutoReading = value == "1";
+                        else if (key == "forgemagie") ForgeAssistant = value == "1";
                         else if (key == "site" && value.StartsWith("http")) SiteUrl = value.TrimEnd('/');
                         else if (key == "rappel_almanax") AlmanaxReminder = value == "1";
                         else if (key == "almanax_vu") AlmanaxSeen = value;
@@ -608,6 +611,7 @@ namespace DofuxyaManager
                 lines.Add("agrandir_retro=" + (AutoMaximizeRetro ? "1" : "0"));
                 if (ScreenReading) lines.Add("lecture_ecran=1");
                 if (AutoReading) lines.Add("releve_auto=1");
+                if (ForgeAssistant) lines.Add("forgemagie=1");
                 if (SiteUrl != "https://dofuxya.com") lines.Add("site=" + SiteUrl);
                 lines.Add("rappel_almanax=" + (AlmanaxReminder ? "1" : "0"));
                 if (AlmanaxSeen.Length > 0) lines.Add("almanax_vu=" + AlmanaxSeen);

@@ -206,19 +206,22 @@ namespace DofuxyaManager.Forge
                         panel.Warnings.Add("rangée ignorée : " + string.Join(" | ", texts.ToArray()));
                     continue;
                 }
-                if (!hasMin || !hasMax)
+                if (hasMin != hasMax)
                 {
                     panel.Warnings.Add("ligne « " + line.Label + " » : min ou max non lu");
                     continue;
                 }
+                // Ni min ni max : ligne ajoutee par la forgemagie (exo), sans bornes (Min = Max = 0).
                 line.Effect = catalog.FindEffect(line.Label, line.Percent);
                 if (line.Effect == null) panel.Warnings.Add("libellé inconnu : « " + line.Label + " »");
                 int cy = (y0 + y1) / 2;
                 line.Row = Rectangle.FromLTRB(table.X, cy - (int)(h * 1.4f), table.Right, cy + (int)(h * 1.4f));
-                int size = (int)(step * 0.92f);
+                // Les icones sont un peu a droite des titres « Pa » / « Ra » (mesure sur les captures : +12 % d'un pas).
+                int size = (int)(step * 0.88f);
+                float shift = step * 0.12f;
                 line.Cells = new[]
                 {
-                    Cell(paX - step, cy, size), Cell(paX, cy, size), Cell(paX + step, cy, size),
+                    Cell(paX - step + shift, cy, size), Cell(paX + shift, cy, size), Cell(paX + step + shift, cy, size),
                 };
                 panel.Lines.Add(line);
             }
@@ -405,6 +408,9 @@ namespace DofuxyaManager.Forge
         {
             StringBuilder report = new StringBuilder();
             report.AppendLine("Catalogue : " + ForgeCatalog.Instance.Source);
+            // Session simulee : chaque capture lue « deux fois » (comme deux lectures concordantes en jeu).
+            ForgeSession session = new ForgeSession();
+            ForgeStore store = new ForgeStore();
             for (int i = 2; i < args.Length; i++)
             {
                 report.AppendLine();
@@ -429,6 +435,29 @@ namespace DofuxyaManager.Forge
                     if (panel.EmptyHistory) report.AppendLine("  historique vide");
                     foreach (HistoryRow row in panel.History) report.AppendLine("  " + row);
                     foreach (string warning in panel.Warnings) report.AppendLine("  ! " + warning);
+
+                    session.Update(panel);
+                    ForgePass pass = session.Update(panel);
+                    if (pass != null)
+                        report.AppendLine("  passe déduite : " + pass.Outcome + " " + (pass.Rune != null ? pass.Rune.Name : "?")
+                            + (pass.Estimated ? " (estimée)" : "") + " : " + pass.Detail + " · reliquat " + pass.ReliquatBefore + " -> " + pass.ReliquatAfter);
+                    Advice advice = ForgeAdvisor.Advise(session.Panel, store.GoalFor(items.Count > 0 ? items[0].Id : 0), store);
+                    session.LastAdvice = advice;
+                    report.AppendLine("  CONSEIL : " + advice.Status + (advice.Rune != null ? " → " + advice.Title + " · " + advice.Chances + " · case " + advice.Cell : ""));
+                    if (advice.Reason.Length > 0) report.AppendLine("    " + advice.Reason);
+                    foreach (string w in advice.Warnings) report.AppendLine("    ⚠ " + w);
+                    if (advice.Plan.Count > 0) report.AppendLine("    plan : " + string.Join(", ", advice.Plan.ToArray()));
+
+                    // Cadres dessines sur une copie de la capture (verification de leur place).
+                    using (Graphics g = Graphics.FromImage(image))
+                    using (Pen gold = new Pen(Color.FromArgb(242, 201, 76), 3))
+                    using (Pen cyan = new Pen(Color.FromArgb(63, 224, 255), 4))
+                    {
+                        if (advice.Line != null) g.DrawRectangle(gold, advice.Line.Row);
+                        if (advice.Line != null && advice.Cell >= 0) g.DrawRectangle(cyan, advice.Line.Cells[advice.Cell]);
+                        g.DrawRectangle(Pens.Magenta, panel.Table);
+                    }
+                    image.Save(System.IO.Path.ChangeExtension(args[1], null) + "-" + (i - 1) + ".png", ImageFormat.Png);
                 }
             }
             System.IO.File.WriteAllText(args[1], report.ToString(), Encoding.UTF8);
