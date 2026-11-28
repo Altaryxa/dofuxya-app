@@ -563,6 +563,50 @@ namespace DofuxyaManager.Forge
             return bytes;
         }
 
+        // Essai du conseil sur un etat decrit en texte : « Dofuxya.exe --essai-conseil sortie.txt etat.txt ». Fichier :
+        // « reliquat 2,2 », puis une ligne par caracteristique « min max valeur libelle » (min = max = 0 pour une exo).
+        public static void TestAdvice(string[] args)
+        {
+            ForgePanel panel = new ForgePanel();
+            foreach (string raw in System.IO.File.ReadAllLines(args[2], Encoding.UTF8))
+            {
+                string text = raw.Trim();
+                if (text.Length == 0) continue;
+                if (text.StartsWith("reliquat")) { panel.Reliquat = double.Parse(text.Substring(8).Trim().Replace(',', '.'), CultureInfo.InvariantCulture); continue; }
+                Match m = Regex.Match(text, @"^(-?\d+)\s+(-?\d+)\s+(-?\d+)\s*(%?)\s+(.+)$");
+                if (!m.Success) continue;
+                ForgeLine line = new ForgeLine { Min = int.Parse(m.Groups[1].Value), Max = int.Parse(m.Groups[2].Value), Value = int.Parse(m.Groups[3].Value),
+                    Percent = m.Groups[4].Value == "%", Label = m.Groups[5].Value.Trim(), Cells = new Rectangle[3] };
+                line.Effect = ForgeCatalog.Instance.FindEffect(line.Label, line.Percent);
+                panel.Lines.Add(line);
+            }
+            List<int[]> signature = new List<int[]>();
+            foreach (ForgeLine line in panel.Lines) if (line.Effect != null && line.Max > 0) signature.Add(new[] { line.Effect.Id, line.Min, line.Max });
+            List<ForgeCatalog.Item> items = ForgeCatalog.Instance.Match(signature);
+            ForgeSession session = new ForgeSession { Item = items.Count > 0 ? items[0] : null };
+            session.Commit(panel);
+            Advice advice = ForgeAdvisor.Advise(panel, new ItemGoal(), new ForgeStore(), session);
+            StringBuilder report = new StringBuilder();
+            report.AppendLine("objet : " + (session.Item != null ? session.Item.Name + " (niv. " + session.Item.Level + ")" : "inconnu"));
+            foreach (ForgeLine line in panel.Lines)
+            {
+                if (line.Effect == null) { report.AppendLine("  " + line.Label + " : libellé inconnu"); continue; }
+                List<ForgeCatalog.Rune> runes = ForgeAdvisor.RunesOf(ForgeCatalog.Instance, line.Effect.Id);
+                List<string> parts = new List<string>();
+                foreach (ForgeCatalog.Rune rune in runes)
+                {
+                    string forbidden = ForgeAdvisor.Allowed(panel, line, rune.Bonus);
+                    parts.Add(ForgeAdvisor.ShortName(rune) + " " + (forbidden != null ? "interdite (" + forbidden + ")" : ForgeModel.Learned(panel.Lines, line, rune.Bonus, null, session).ToString()));
+                }
+                report.AppendLine("  " + line.Value + "/" + line.Max + " " + line.Effect.Name + " : " + string.Join(" | ", parts.ToArray()));
+            }
+            report.AppendLine("CONSEIL : " + advice.Status + (advice.Rune != null ? " → " + advice.Title + " · " + advice.Chances : ""));
+            if (advice.Reason.Length > 0) report.AppendLine("  " + advice.Reason);
+            foreach (string w in advice.Warnings) report.AppendLine("  ⚠ " + w);
+            if (advice.Plan.Count > 0) report.AppendLine("  plan : " + string.Join(", ", advice.Plan.ToArray()) + " · ≈ " + Math.Ceiling(advice.PlanPasses) + " passes");
+            System.IO.File.WriteAllText(args[1], report.ToString(), Encoding.UTF8);
+        }
+
         // Essai hors jeu : « Dofuxya.exe --essai-forge sortie.txt capture1.png … ».
         public static void TestFiles(string[] args)
         {

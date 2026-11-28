@@ -23,6 +23,11 @@ namespace DofuxyaManager
                 Forge.ForgeOverlay.Test(args);
                 return;
             }
+            if (args.Length >= 3 && args[0] == "--essai-conseil")
+            {
+                Forge.ForgeReader.TestAdvice(args);
+                return;
+            }
             if (args.Length >= 3 && args[0] == "--essai-forge")
             {
                 Forge.ForgeReader.TestFiles(args);

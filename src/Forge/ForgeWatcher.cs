@@ -210,10 +210,12 @@ namespace DofuxyaManager.Forge
 
         // Bulle d'info d'une rune (souris posee sur une case du tableau) : « Quantité en inventaire » et « Prix moyen »
         // sont lus et ranges pour cette rune. La rune est connue par la case survolee (ligne et taille), pas par le texte.
+        // Nombres de la bulle : chiffres groupes par trois pour les milliers (« 2 339 ») ; un nombre colle a la ligne
+        // suivante (« 1 » puis « 62017 » de la banque) n'est pas pris en entier.
         private static readonly System.Text.RegularExpressions.Regex Quantity = new System.Text.RegularExpressions.Regex(
-            @"QUANTIT\S*\s*EN\s*INVENTAIRE\D{0,6}(\d[\d \u202f\u00a0]{0,9})", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+            @"QUANTIT\S*\s*EN\s*INVENTAIRE\D{0,6}?(\d{1,3}(?:[   ]\d{3}(?!\d))*)(?!\d)", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
         private static readonly System.Text.RegularExpressions.Regex AveragePrice = new System.Text.RegularExpressions.Regex(
-            @"PRIX\s*MOYEN\D{0,6}(\d[\d \u202f\u00a0]{0,12})", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+            @"PRIX\s*MOYEN\D{0,6}?(\d{1,3}(?:[   ]\d{3}(?!\d))*)(?!\d)", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
 
         private void ReadTooltip(IntPtr hWnd, Bitmap image)
         {

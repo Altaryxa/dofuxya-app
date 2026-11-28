@@ -121,7 +121,14 @@ namespace DofuxyaManager.Forge
         // lettre mal lue (« Infelligence ») est toleree si un seul effet est a une lettre d'ecart.
         public Effect FindEffect(string label, bool percent)
         {
-            string key = LabelKey(label, percent);
+            Effect found = FindKey(LabelKey(label, percent));
+            // Pluriels retires mot par mot (« Dommages Neufre » -> « Dommage Neufre »), puis meme essai.
+            if (found == null) found = FindKey(LabelKey(System.Text.RegularExpressions.Regex.Replace(label ?? "", @"s\b", ""), percent));
+            return found;
+        }
+
+        private Effect FindKey(string key)
+        {
             Effect found = Single(key);
             if (found == null && key.EndsWith("s")) found = Single(key.Substring(0, key.Length - 1));
             if (found != null || key.Length < 6) return found;

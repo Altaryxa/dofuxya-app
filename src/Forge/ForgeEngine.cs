@@ -352,10 +352,15 @@ namespace DofuxyaManager.Forge
                 return advice;
             }
 
-            // Candidats (ligne, rune). On evite qu'une rune depasse la cible quand une plus petite convient, et on
-            // respecte les regles du jeu (voir Allowed).
+            // Candidats (ligne, rune), dans les regles du jeu (voir Allowed). Une rune peut depasser la cible tant qu'elle
+            // reste sous le maximum (seuls les points jusqu'a la cible comptent). Gain espere d'une passe :
+            //   reussite x poids utile - (neutre + echec) x poids perdu (reliquat consomme : un quart ; lignes : plein).
+            // La meilleure ligne est celle dont la meilleure rune a le plus grand gain ; une ligne dont aucune rune ne
+            // rapporte (petites runes sur une ligne haute, gros risques) est laissee.
             Candidate best = null;
             List<string> refused = new List<string>();
+            List<string> tooCostly = new List<string>();
+            Candidate bestLoss = null;
             foreach (ForgeLine line in needs)
             {
                 LineGoal lineGoal = GoalOf(goal, line);
@@ -367,10 +372,12 @@ namespace DofuxyaManager.Forge
                 }
                 if (line.Value < 0) continue;   // jamais de rune sur une ligne negative
                 List<ForgeCatalog.Rune> runes = RunesOf(catalog, line.Effect.Id);
+                int limit = Math.Max(line.Max > 0 ? line.Max : target, target);
+                Candidate lineBest = null;
                 for (int i = 0; i < runes.Count; i++)
                 {
                     ForgeCatalog.Rune rune = runes[i];
-                    if (line.Value + rune.Bonus > target && i > 0) continue;
+                    if (line.Value + rune.Bonus > limit && i > 0) continue;
                     if (store.StockOf(rune.Id) == 0) continue;   // plus de cette rune
                     string why = Allowed(panel, line, rune.Bonus);
                     if (why != null) { if (!refused.Contains(line.Effect.Name + " (" + why + ")")) refused.Add(line.Effect.Name + " (" + why + ")"); continue; }
@@ -382,10 +389,26 @@ namespace DofuxyaManager.Forge
                     c.Chances = ForgeModel.Learned(panel.Lines, line, rune.Bonus, store, session);
                     c.Safe = c.Weight <= reliquat + 1e-9;
                     c.Missing = (target - line.Value) * line.Effect.Weight;
-                    // Rune sure d'abord (le plus de poids gagne par passe) ; sinon la plus legere (le moins de risque).
-                    c.Score = c.Safe ? 1e6 + c.Weight * c.Chances.Success + c.Missing * 1e-3 : -c.Weight + c.Missing * 1e-3;
-                    if (best == null || c.Score > best.Score) best = c;
+                    double useful = Math.Min(rune.Bonus, Math.Max(0, target - line.Value)) * line.Effect.Weight;
+                    double fromReliquat = Math.Min(c.Weight, reliquat), fromLines = Math.Max(0, c.Weight - reliquat);
+                    c.Score = c.Chances.Success * useful - (c.Chances.Neutral + c.Chances.Failure) * (0.25 * fromReliquat + fromLines);
+                    if (lineBest == null || c.Score > lineBest.Score) lineBest = c;
                 }
+                if (lineBest == null) continue;
+                if (lineBest.Score <= 0)
+                {
+                    tooCostly.Add(line.Effect.Name + " (" + ShortName(lineBest.Rune) + " : " + Chances.Percent(lineBest.Chances.Success) + ")");
+                    if (bestLoss == null || lineBest.Score > bestLoss.Score) bestLoss = lineBest;
+                    continue;
+                }
+                if (best == null || lineBest.Score > best.Score) best = lineBest;
+            }
+            if (tooCostly.Count > 0) advice.Warnings.Add("Pas rentables pour l'instant : " + string.Join(", ", tooCostly.ToArray()) + ".");
+            if (best == null && bestLoss != null)
+            {
+                // Plus rien de rentable : on montre la moins mauvaise, avec l'avertissement.
+                best = bestLoss;
+                advice.Warnings.Add("Plus aucune rune rentable : finir le jet coûtera plus qu'il ne rapporte (risque de pertes).");
             }
             if (best == null)
             {
@@ -414,26 +437,6 @@ namespace DofuxyaManager.Forge
             Candidate cheaper = Cheaper(panel, best, goal, store, session, catalog, reliquat);
             bool byCost = cheaper != null && cheaper.Rune.Id != best.Rune.Id;
             if (cheaper != null) best = cheaper;
-            // Derniers points trop chers : il ne manque presque rien et la meilleure rune echoue presque toujours (rune
-            // trop petite pour la ligne) : la ligne est laissee, le conseil passe a la suivante.
-            if (best.Chances.Success < 0.25 && needs.Count > 1)
-            {
-                int missing = TargetOf(GoalOf(goal, best.Line), best.Line) - best.Line.Value;
-                if (missing <= Math.Max(1, (int)Math.Round(best.Line.Max * 0.05)))
-                {
-                    advice.Warnings.Add("Derniers points de « " + best.Line.Effect.Name + " » trop chers (" + Chances.Percent(best.Chances.Success)
-                        + " de réussite) : ligne laissée pour l'instant.");
-                    if (goal != null)
-                    {
-                        ItemGoal relaxed = new ItemGoal { Exo = goal.Exo };
-                        foreach (KeyValuePair<int, LineGoal> entry in goal.Lines) relaxed.Lines[entry.Key] = entry.Value;
-                        relaxed.Lines[best.Line.Effect.Id] = new LineGoal { Target = best.Line.Value, Margin = 0, Role = LineRole.Target };
-                        Advice next = Advise(panel, relaxed, store, session);
-                        next.Warnings.InsertRange(0, advice.Warnings);
-                        return next;
-                    }
-                }
-            }
             Fill(advice, best, reliquat, store);
             double ratio = best.Line.Value / (double)Math.Max(1, best.Rune.Bonus);
             if (ratio > 14) advice.Warnings.Add("Rune petite pour la ligne (valeur ÷ bonus = " + Number(ratio) + " > 14) : chances réduites.");
@@ -481,6 +484,7 @@ namespace DofuxyaManager.Forge
         {
             ForgeLine line = best.Line;
             int target = TargetOf(GoalOf(goal, line), line);
+            int limit = Math.Max(line.Max > 0 ? line.Max : target, target);
             List<ForgeCatalog.Rune> runes = RunesOf(catalog, line.Effect.Id);
             Candidate cheapest = null;
             double bestCost = double.MaxValue;
@@ -489,14 +493,17 @@ namespace DofuxyaManager.Forge
                 ForgeCatalog.Rune rune = runes[i];
                 long price = store.Price(rune.Id);
                 if (price <= 0) return null;   // un prix manque : pas de comparaison (la regle habituelle s'applique)
-                if (line.Value + rune.Bonus > target && i > 0) continue;
+                if (line.Value + rune.Bonus > limit && i > 0) continue;
                 if (store.StockOf(rune.Id) == 0 || Allowed(panel, line, rune.Bonus) != null) continue;
                 double weight = rune.Bonus * line.Effect.Weight;
                 bool safe = weight <= reliquat + 1e-9;
                 if (best.Safe && !safe) continue;
                 Chances chances = ForgeModel.Learned(panel.Lines, line, rune.Bonus, store, session);
-                if (chances.Success <= 0) continue;
-                double cost = price / (weight * chances.Success);
+                double useful = Math.Min(rune.Bonus, Math.Max(0, target - line.Value)) * line.Effect.Weight;
+                double fromReliquat = Math.Min(weight, reliquat), fromLines = Math.Max(0, weight - reliquat);
+                double net = chances.Success * useful - (chances.Neutral + chances.Failure) * (0.25 * fromReliquat + fromLines);
+                if (net <= 0 || chances.Success <= 0) continue;   // pas moins chere si elle ne rapporte rien
+                double cost = price / (useful * chances.Success);
                 if (cost < bestCost)
                 {
                     bestCost = cost;
@@ -557,13 +564,14 @@ namespace DofuxyaManager.Forge
             string weight = Number(c.Weight);
             if (c.Safe)
             {
-                advice.Reason = "Rune sûre : poids " + weight + " ≤ reliquat " + Number(reliquat)
+                advice.Reason = "Rune la plus rentable, et sûre : poids " + weight + " ≤ reliquat " + Number(reliquat)
                     + ", un échec ne coûte que du reliquat.";
             }
             else
             {
-                advice.Reason = "Aucune rune sûre (reliquat " + Number(reliquat) + ") : la plus légère, poids " + weight
-                    + ". Un échec peut faire perdre au moins " + Number(c.Weight - reliquat) + " de poids sur d'autres lignes.";
+                advice.Reason = "Rune la plus rentable (gain espéré par passe), mais pas sûre : poids " + weight + " > reliquat "
+                    + Number(reliquat) + ". Un succès neutre ou un échec peut faire perdre jusqu'à " + Number(c.Weight - reliquat)
+                    + " de poids sur d'autres lignes.";
             }
             if (c.Line.Value + c.Rune.Bonus > c.Line.Max) advice.Warnings.Add("La rune ferait dépasser le maximum (over) : chances faibles.");
             long price = store.Price(c.Rune.Id);
@@ -612,6 +620,7 @@ namespace DofuxyaManager.Forge
             Dictionary<ForgeLine, int> values = new Dictionary<ForgeLine, int>();
             foreach (ForgeLine line in panel.Lines) values[line] = line.Value;
             double cost = 0, passes = 0;
+            HashSet<ForgeLine> left = new HashSet<ForgeLine>();
             for (int step = 0; step < 40; step++)
             {
                 ForgeLine bestLine = null;
@@ -624,15 +633,21 @@ namespace DofuxyaManager.Forge
                     if (lineGoal.Role != LineRole.Target) continue;
                     int target = TargetOf(lineGoal, line);
                     if (values[line] >= target - MarginOf(lineGoal, line, store)) continue;
+                    if (left.Contains(line)) continue;
                     List<ForgeCatalog.Rune> runes = RunesOf(catalog, line.Effect.Id);
-                    for (int i = runes.Count - 1; i >= 0; i--)
+                    int limit = Math.Max(line.Max > 0 ? line.Max : target, target);
+                    ForgeCatalog.Rune lineRune = null;
+                    double lineGain = -1;
+                    for (int i = 0; i < runes.Count; i++)
                     {
-                        if (values[line] + runes[i].Bonus > target && i > 0) continue;
+                        if (values[line] + runes[i].Bonus > limit && i > 0) continue;
                         if (ForgeModel.Forbidden(panel.Lines, line, runes[i].Bonus, delegate(ForgeLine l) { return values[l]; }) != null) continue;
-                        double gain = runes[i].Bonus * line.Effect.Weight;
-                        if (gain > bestGain) { bestGain = gain; bestLine = line; bestRune = runes[i]; }
-                        break;
+                        Chances c = ForgeModel.Learned(panel.Lines, line, runes[i].Bonus, store, session, delegate(ForgeLine l) { return values[l]; });
+                        double gain = c.Success * Math.Min(runes[i].Bonus, target - values[line]) * line.Effect.Weight;
+                        if (c.Success >= 0.2 && gain > lineGain) { lineGain = gain; lineRune = runes[i]; }
                     }
+                    if (lineRune == null) { left.Add(line); continue; }   // plus de rune raisonnable : ligne laissee
+                    if (lineGain > bestGain) { bestGain = lineGain; bestLine = line; bestRune = lineRune; }
                 }
                 if (bestLine == null) break;
                 Chances chances = ForgeModel.Learned(panel.Lines, bestLine, bestRune.Bonus, store, session, delegate(ForgeLine l) { return values[l]; });
