@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Globalization;
 using System.Windows;
 using System.Windows.Controls;
@@ -145,8 +146,8 @@ namespace DofuxyaManager.Forge
                 return;
             }
             // Premiere fois : a droite de l'ecran principal.
-            Width = 560;
-            Height = 680;
+            Width = 700;
+            Height = 720;
             WindowStartupLocation = WindowStartupLocation.Manual;
             Left = SystemParameters.WorkArea.Right - Width - 20;
             Top = SystemParameters.WorkArea.Top + 80;
@@ -202,20 +203,24 @@ namespace DofuxyaManager.Forge
             if (advice != null)
             {
                 StackPanel card = new StackPanel();
-                card.Children.Add(Ui.Text("Prochaine rune" + (advice.Rune != null ? (advice.Safe ? " · sûre" : " · risquée") : ""), 12, true, advice.Safe ? Ui.ColAccent : Ui.ColWarning));
+                string kind = advice.Rune == null ? "Conseil" : advice.Safe ? "Prochaine rune · sûre" : advice.LossTolerable ? "Prochaine rune · perte tolérable" : "Prochaine rune · risquée";
+                if (advice.Phase.Length > 0) kind += " · " + (advice.Phase == "tampon" ? "tampon" : advice.Phase == "remise" ? "remise" : advice.Phase == "reliquat_restant" ? "reliquat restant" : "exo obtenue");
+                if (advice.Strategy == "optimisee") kind += " · optimisé";
+                card.Children.Add(Ui.Text(kind, 12, true, advice.Safe ? Ui.ColAccent : Ui.ColWarning));
                 if (advice.Rune != null)
                 {
                     card.Children.Add(Ui.Text(advice.Title, 18, true, "#f2c94c"));
-                    card.Children.Add(Ui.Text(advice.Chances + " · poids " + ForgeAdvisor.Number(advice.Weight)
+                    card.Children.Add(Ui.Text(advice.Chances + " (± " + Chances.Percent(advice.ChanceMargin) + ") · poids " + ForgeAdvisor.Number(advice.Weight)
                         + (advice.Stock >= 0 ? " · " + advice.Stock + " en stock" : ""), 13, true, Ui.ColText));
                 }
-                card.Children.Add(Hint(advice.Status));
+                card.Children.Add(Colored(advice.StatusText, Ui.ColText));
                 if (advice.Reason.Length > 0) card.Children.Add(Hint(advice.Reason));
                 foreach (string warning in advice.Warnings) card.Children.Add(Colored("⚠ " + warning, Ui.ColWarning));
+                foreach (string note in advice.ExoNotes) card.Children.Add(Hint("Exo · " + note));
                 if (advice.Plan.Count > 0)
-                    card.Children.Add(Hint("Plan (si tout réussit) : " + string.Join(", ", advice.Plan.ToArray())
-                        + " · ≈ " + Math.Ceiling(advice.PlanPasses) + " passes espérées"
-                        + (advice.PlanCost > 0 ? " · coût espéré ≈ " + ForgeAdvisor.Kamas(advice.PlanCost) : "")));
+                    card.Children.Add(Hint("Plan (tant que les runes restent sûres ou à perte tolérable) : " + string.Join(", ", advice.Plan.ToArray())
+                        + " · ≈ " + Math.Ceiling(advice.PlanPasses) + " passes espérées" + (advice.PlanCost > 0 ? " · coût espéré ≈ " + ForgeAdvisor.Kamas(advice.PlanCost) : "")
+                        + " · reliquat à dépenser pour finir le jet : " + ForgeAdvisor.Number(advice.PlanNeed)));
                 body.Children.Add(new Border
                 {
                     Background = Ui.Paint(Ui.ColDeep), BorderBrush = Ui.Paint("#f2c94c"), BorderThickness = new Thickness(1),
@@ -223,8 +228,12 @@ namespace DofuxyaManager.Forge
                 });
             }
 
-            body.Children.Add(Section("Caractéristiques · reliquat " + (session.Panel.Reliquat.HasValue ? ForgeAdvisor.Number(session.Panel.Reliquat.Value) : "?")));
-            Grid grid = Columns(46, 46, 190, 70, 70, 120);
+            Chances? passe = ForgeModel.PassChances(session.Panel);
+            double fill = ForgeModel.Fill(session.Panel);
+            body.Children.Add(Section("Caractéristiques · reliquat " + (session.Panel.Reliquat.HasValue ? ForgeAdvisor.Number(session.Panel.Reliquat.Value) : "?")
+                + " · poids " + ForgeAdvisor.Number(ForgeAdvisor.TotalWeight(session.Panel)) + (fill >= 0 ? " · rempli à " + Chances.Percent(fill) : "")));
+            if (passe.HasValue) body.Children.Add(Hint("Chances d'une passe de jet à ce remplissage : " + passe.Value + "."));
+            Grid grid = Columns(46, 46, 180, 70, 60, 150);
             AddRow(grid, 0, Head("Min"), Head("Max"), Head("Effet"), Head("Valeur"), Head("Cible"), Head("État"));
             ItemGoal goal;
             lock (store) goal = store.GoalFor(session.Item != null ? session.Item.Id : 0);
@@ -236,15 +245,19 @@ namespace DofuxyaManager.Forge
                 int target = ForgeAdvisor.TargetOf(lineGoal, line), margin = ForgeAdvisor.MarginOf(lineGoal, line, store);
                 string state;
                 string color = Ui.ColText;
-                if (lineGoal.Role == LineRole.Sacrifice) { state = "sacrifiable"; color = Ui.ColMuted; }
+                if (goal.ExoList.Contains(line.Effect.Id)) { state = "exo visée"; color = Ui.ColAccent; }
+                else if (lineGoal.Role == LineRole.Sacrifice) { state = "sacrifiable"; color = Ui.ColMuted; }
                 else if (lineGoal.Role == LineRole.Ignore) { state = "ignorée"; color = Ui.ColMuted; }
+                else if (ForgeAdvisor.IsMalus(line)) { state = "malus"; color = Ui.ColMuted; }
                 else if (line.Value >= target - margin) { state = line.Value >= target ? "OK" : "OK (" + (line.Value - target) + ")"; color = Ui.ColAccent; }
                 else state = "manque " + (target - line.Value);
+                if (line.HiddenFromView) state += " · hors vue";
+                if (session.Blocked.Contains(line.Effect.Id)) state += " · refusée";
                 bool advised = advice != null && advice.Line != null && advice.Line.Effect != null && advice.Line.Effect.Id == line.Effect.Id;
                 TextBlock name = Colored(line.Effect.Name + (line.Modif.HasValue ? "  (" + (line.Modif.Value > 0 ? "+" : "") + line.Modif.Value + ")" : ""), advised ? "#f2c94c" : Ui.ColText);
                 if (advised) name.FontWeight = FontWeights.Bold;
                 AddRow(grid, r++, Cell(line.Max == 0 ? "-" : line.Min.ToString()), Cell(line.Max == 0 ? "-" : line.Max.ToString()), name,
-                    Cell(line.Value + (line.Percent ? " %" : "")), Cell(target.ToString()), Colored(state, color));
+                    Cell(line.Value + (line.Percent ? " %" : "")), Cell(target + (lineGoal.Over > 0 ? " +" + lineGoal.Over : "")), Colored(state, color));
             }
             body.Children.Add(grid);
             if (session.Passes.Count > 0)
@@ -262,79 +275,129 @@ namespace DofuxyaManager.Forge
             ForgeStore store = watcher.Store;
             ItemGoal goal;
             lock (store) goal = store.GoalFor(session.Item != null ? session.Item.Id : 0);
-            body.Children.Add(Hint("Cible vide : maximum de la ligne (une cible au-dessus du maximum vise un over). Marge : points sous la "
-                + "cible acceptés. Sacrifiable : ligne qui peut baisser (source de reliquat), jamais visée. Enregistré pour cet objet."));
-            Grid grid = Columns(190, 80, 70, 70, 170);
-            AddRow(grid, 0, Head("Ligne"), Head("Actuel"), Head("Cible"), Head("Marge"), Head("Rôle"));
+            body.Children.Add(Hint("Cible vide : maximum de la ligne. Marge : points sous la cible acceptés (« presque parfait »). Over : points voulus "
+                + "au-dessus du maximum, tentés une fois le jet presque parfait (plafond 101 de poids). Tampon : valeur à garder sur une ligne "
+                + "sacrifiable. Priorité : 1 = travaillée en premier. Max : limite facultative (stratégie optimisée). Rôle « sacrifiable » : source "
+                + "de reliquat, jamais visée (PA, PM, Invocation par défaut, sauf ligne d'origine de l'objet). Tes réglages par ligne (priorité, "
+                + "marge, rôle, tampon) sont retenus pour les prochains objets."));
+            Grid grid = Columns(150, 64, 52, 46, 46, 46, 46, 50, 140);
+            AddRow(grid, 0, Head("Ligne"), Head("Actuel"), Head("Cible"), Head("Marge"), Head("Over"), Head("Tampon"), Head("Prio."), Head("Max"), Head("Rôle"));
             int r = 1;
             foreach (ForgeLine line in session.Panel.Lines)
             {
                 if (line.Effect == null) continue;
                 ForgeLine current = line;
                 LineGoal lineGoal = ForgeAdvisor.GoalOf(goal, line);
-                TextBox target = Field(lineGoal.Target > 0 ? lineGoal.Target.ToString() : "", "max " + line.Max);
+                TextBox target = Field(lineGoal.Target != 0 ? lineGoal.Target.ToString() : "", "max " + line.Max);
                 TextBox margin = Field(lineGoal.Margin >= 0 ? lineGoal.Margin.ToString() : "", ForgeAdvisor.MarginOf(lineGoal, line, store).ToString());
+                TextBox over = Field(lineGoal.Over > 0 ? lineGoal.Over.ToString() : "", "0");
+                TextBox tampon = Field(lineGoal.Tampon >= 0 ? lineGoal.Tampon.ToString() : "", "défaut");
+                TextBox priority = Field(lineGoal.Priority > 0 ? lineGoal.Priority.ToString() : "", "aucune");
+                TextBox maximum = Field(lineGoal.Maximum > 0 ? lineGoal.Maximum.ToString() : "", "aucun");
                 ComboBox role = new ComboBox { Margin = new Thickness(2) };
                 role.Items.Add("À monter");
-                role.Items.Add("Sacrifiable (reliquat)");
+                role.Items.Add("Sacrifiable");
                 role.Items.Add("Ignorée");
                 role.SelectedIndex = (int)lineGoal.Role;
                 Action save = delegate
                 {
                     lock (store)
                     {
-                        goal.Lines[current.Effect.Id] = new LineGoal { Target = ParseInt(target.Text, 0), Margin = ParseInt(margin.Text, -1), Role = (LineRole)Math.Max(0, role.SelectedIndex) };
+                        store.SetLine(goal, current.Effect.Id, new LineGoal
+                        {
+                            Target = ParseInt(target.Text, 0), Margin = ParseInt(margin.Text, -1), Role = (LineRole)Math.Max(0, role.SelectedIndex),
+                            Over = Math.Max(0, ParseInt(over.Text, 0)), Tampon = ParseInt(tampon.Text, -1), Priority = Math.Max(0, Math.Min(99, ParseInt(priority.Text, 0))),
+                            Maximum = Math.Max(0, ParseInt(maximum.Text, 0)),
+                        });
                         store.Save();
                     }
                 };
-                target.LostFocus += delegate { save(); };
-                margin.LostFocus += delegate { save(); };
+                foreach (TextBox box in new[] { target, margin, over, tampon, priority, maximum }) box.LostFocus += delegate { save(); };
                 role.SelectionChanged += delegate { save(); };
-                AddRow(grid, r++, Cell(line.Effect.Name + (line.Max == 0 ? " (exo)" : "")), Cell(line.Value + " / " + line.Max), target, margin, role);
+                string name = line.Effect.Name + (ForgeAdvisor.IsExoLine(line) ? " (exo)" : ForgeAdvisor.IsBaseLine(line) ? " (origine)" : "");
+                AddRow(grid, r++, Cell(name), Cell(line.Value + " / " + line.Max), target, margin, over, tampon, priority, maximum, role);
             }
             body.Children.Add(grid);
 
+            // Exos visees (plusieurs = alternatives si « une seule exo »), valeur visee et chance estimee par tentative.
             body.Children.Add(Section("Exo"));
-            ComboBox exo = new ComboBox { Width = 220, HorizontalAlignment = HorizontalAlignment.Left };
-            exo.Items.Add("Aucune");
-            List<int> exoIds = new List<int>();
-            foreach (int id in ForgeAdvisor.ExoEffects)
+            Grid exos = Columns(200, 70, 90);
+            AddRow(exos, 0, Head("Exo visée"), Head("Valeur"), Head("Chance %"));
+            int e = 1;
+            foreach (ForgeAdvisor.ExoChoice choice in ForgeAdvisor.ExoChoices)
             {
-                ForgeCatalog.Effect effect;
-                if (!ForgeCatalog.Instance.Effects.TryGetValue(id, out effect)) continue;
-                exoIds.Add(id);
-                exo.Items.Add(effect.Name);
-            }
-            exo.SelectedIndex = goal.Exo > 0 ? exoIds.IndexOf(goal.Exo) + 1 : 0;
-            exo.SelectionChanged += delegate
-            {
-                lock (store)
+                ForgeAdvisor.ExoChoice current = choice;
+                System.Windows.Controls.Primitives.ToggleButton check = Ui.MakeCheck(choice.Name, goal.ExoList.Contains(choice.Effect), delegate(bool on)
                 {
-                    goal.Exo = exo.SelectedIndex > 0 ? exoIds[exo.SelectedIndex - 1] : 0;
-                    store.Save();
-                }
-            };
-            body.Children.Add(exo);
-            body.Children.Add(Hint("Une fois le jet presque parfait, l'assistant propose la rune d'exo (seul un succès critique la donne)."));
-            AddDefaultMargin(store);
+                    lock (store)
+                    {
+                        if (on && !goal.ExoList.Contains(current.Effect)) goal.ExoList.Add(current.Effect);
+                        if (!on) goal.ExoList.Remove(current.Effect);
+                        store.Save();
+                    }
+                });
+                int t;
+                double ch;
+                TextBox value = Field(goal.ExoTargets.TryGetValue(choice.Effect, out t) ? t.ToString() : "", "1");
+                TextBox chance = Field(goal.ExoChances.TryGetValue(choice.Effect, out ch) ? (ch * 100).ToString("0.###", CultureInfo.InvariantCulture) : "",
+                    choice.Chance.HasValue ? (choice.Chance.Value * 100).ToString("0.###", CultureInfo.InvariantCulture) + " (guides)" : "à toi");
+                value.LostFocus += delegate { lock (store) { int v = ParseInt(value.Text, 0); if (v >= 1) goal.ExoTargets[current.Effect] = Math.Min(10, v); else goal.ExoTargets.Remove(current.Effect); store.Save(); } };
+                chance.LostFocus += delegate
+                {
+                    lock (store)
+                    {
+                        double v;
+                        if (double.TryParse(chance.Text.Replace(',', '.'), NumberStyles.Float, CultureInfo.InvariantCulture, out v) && v > 0) goal.ExoChances[current.Effect] = Math.Min(1, v / 100);
+                        else goal.ExoChances.Remove(current.Effect);
+                        store.Save();
+                    }
+                };
+                AddRow(exos, e++, check, value, chance);
+            }
+            body.Children.Add(exos);
+
+            body.Children.Add(Section("Réglages communs"));
+            AddCheck("Plusieurs exos cochées = alternatives (dès que l'une est obtenue, on arrête)", store.SingleExo, v => store.SingleExo = v);
+            AddCheck("Remonter d'abord les lignes sacrifiables restées à 0 (tampon)", store.EmptyFirst, v => store.EmptyFirst = v);
+            AddCheck("Mode économie : à chance égale, la rune la moins chère par point gagné", store.Economy, v => store.Economy = v);
+            AddCheck("Remise forcée d'une ligne d'origine (PA, PM, PO) au presque parfait, même risquée", store.ForceBaseRestore, v => store.ForceBaseRestore = v);
+            AddCheck("Stratégie optimisée (meilleure chance par kamas ; prix des runes nécessaires, sinon conseil habituel)", store.Strategy == "optimisee",
+                v => store.Strategy = v ? "optimisee" : "conseil");
+            AddNumber("Tolérance de perte (% du poids de l'objet risqué avec une rune plus lourde que le reliquat ; 0 = runes sûres seulement)", store.Tolerance.ToString(),
+                text => store.Tolerance = Math.Max(0, Math.Min(50, ParseInt(text, 15))));
+            AddNumber("Réserve d'exo (tentatives sûres gardées tant que le jet monte)", store.ReserveExo.ToString(), text => store.ReserveExo = Math.Max(0, Math.Min(50, ParseInt(text, 0))));
+            AddNumber("Chance d'exo par défaut (% par tentative, ton estimation)", (store.ChanceExo * 100).ToString("0.###", CultureInfo.InvariantCulture), text =>
+            {
+                double v;
+                if (double.TryParse(text.Replace(',', '.'), NumberStyles.Float, CultureInfo.InvariantCulture, out v) && v > 0) store.ChanceExo = Math.Max(0.0001, Math.Min(1, v / 100));
+            });
+            AddNumber("Marge par défaut (plafonnée au quart de la cible)", store.DefaultMargin.ToString(), text => store.DefaultMargin = Math.Max(0, Math.Min(5, ParseInt(text, 1))));
+        }
+
+        private void AddCheck(string label, bool value, Action<bool> set)
+        {
+            ForgeStore store = watcher.Store;
+            System.Windows.Controls.Primitives.ToggleButton check = Ui.MakeCheck(label, value, delegate(bool on) { lock (store) { set(on); store.Save(); } });
+            check.Margin = new Thickness(0, 2, 0, 6);
+            body.Children.Add(check);
+        }
+
+        private void AddNumber(string label, string value, Action<string> set)
+        {
+            ForgeStore store = watcher.Store;
+            DockPanel row = new DockPanel { Margin = new Thickness(0, 2, 0, 6) };
+            TextBox field = Field(value, "");
+            field.Width = 70;
+            DockPanel.SetDock(field, Dock.Right);
+            row.Children.Add(field);
+            row.Children.Add(Colored(label, Ui.ColText));
+            field.LostFocus += delegate { lock (store) { set(field.Text); store.Save(); } };
+            body.Children.Add(row);
         }
 
         private void AddDefaultMargin(ForgeStore store)
         {
-            body.Children.Add(Section("Marge par défaut"));
-            TextBox field = Field(store.DefaultMargin.ToString(), "");
-            field.Width = 60;
-            field.HorizontalAlignment = HorizontalAlignment.Left;
-            field.LostFocus += delegate
-            {
-                lock (store)
-                {
-                    store.DefaultMargin = Math.Max(0, ParseInt(field.Text, 1));
-                    store.Save();
-                }
-            };
-            body.Children.Add(field);
-            body.Children.Add(Hint("Points sous la cible acceptés pour dire « presque parfait » (plafonnée au quart de la cible)."));
+            AddNumber("Marge par défaut (plafonnée au quart de la cible)", store.DefaultMargin.ToString(), text => store.DefaultMargin = Math.Max(0, Math.Min(5, ParseInt(text, 1))));
         }
 
         // ---------- Stock et couts ----------
@@ -412,27 +475,21 @@ namespace DofuxyaManager.Forge
                     + " · reliquat " + Num(pass.ReliquatBefore) + " → " + Num(pass.ReliquatAfter)));
             }
 
-            body.Children.Add(Section("Tes passes par difficulté (toutes tes sessions)"));
-            body.Children.Add(Hint("Les chances viennent de la formule théorique des guides (difficulté S : poids de la rune, valeur ÷ "
-                + "bonus au-delà de 14, qualité de l'objet, position de la ligne, over, niveau), corrigée par tes passes de la même "
-                + "tranche de difficulté. Plus S est haut, plus la rune échoue."));
-            Grid grid = Columns(150, 70, 230);
-            AddRow(grid, 0, Head("Difficulté"), Head("Passes"), Head("Observé (SC / SN / EC)"));
-            int r = 1;
-            foreach (string prefix in new[] { "", "over " })
+            body.Children.Add(Section("Chances apprises sur cet objet"));
+            body.Children.Add(Hint("Conseil habituel : modèle par position de la ligne (18 155 passes), corrigé en direct par les passes de cet objet "
+                + "(par ligne, par rune et par tranche de 5 %, avec l'équivalent de 8 passes du modèle), puis par un décalage propre à l'objet. "
+                + "Un échec dont la rune n'est pas reconnue est partagé entre la rune conseillée et la rune de la passe d'avant. Stratégie "
+                + "optimisée : formule théorique des guides (poids de la rune, valeur ÷ bonus, qualité de l'objet, over, niveau)."));
+            if (session.LastAdvice != null && session.LastAdvice.Rune != null && session.LastAdvice.Line != null)
+                body.Children.Add(Cell("Rune conseillée : " + session.LastAdvice.Seen + " passe(s) vue(s) à ce niveau sur cet objet ; incertitude ± "
+                    + Chances.Percent(session.LastAdvice.ChanceMargin) + "."));
+            List<string> series = new List<string>();
+            foreach (KeyValuePair<int, int[]> entry in session.Series)
             {
-                foreach (string bin in ForgeModel.Bins)
-                {
-                    int[] counts;
-                    lock (store) store.Observed.TryGetValue(prefix + bin, out counts);
-                    int n = counts != null ? counts[0] + counts[1] + counts[2] : 0;
-                    if (n == 0) continue;
-                    Chances seen = new Chances { Critical = counts[0] / (double)n, Neutral = counts[1] / (double)n, Failure = counts[2] / (double)n };
-                    AddRow(grid, r++, Cell(prefix + bin.Replace("S", "S ")), Cell(n.ToString()), Cell(Short(seen)));
-                }
+                ForgeCatalog.Effect effect;
+                if (ForgeCatalog.Instance.Effects.TryGetValue(entry.Key, out effect)) series.Add(effect.Name + " : " + entry.Value[1] + " échec(s) de suite à " + entry.Value[0]);
             }
-            if (r == 1) body.Children.Add(Hint("Pas encore de passe observée."));
-            else body.Children.Add(grid);
+            if (series.Count > 0) body.Children.Add(Hint("Séries d'échecs : " + string.Join(" · ", series.ToArray()) + " (à 3, la ligne est laissée si elle est proche de sa cible)."));
         }
 
         // ---------- Elements ----------

@@ -20,6 +20,7 @@ namespace DofuxyaManager.Forge
         public Rectangle Row;                // rangee entiere (coordonnees de la fenetre)
         // Cases des runes de la ligne, de la plus petite a la plus grosse (simple, Pa, Ra) : coordonnees de la fenetre.
         public Rectangle[] Cells = new Rectangle[0];
+        public bool HiddenFromView;          // ligne sortie de la vue (tableau defile) : derniere valeur lue
 
         public override string ToString()
         {
@@ -585,8 +586,13 @@ namespace DofuxyaManager.Forge
             List<ForgeCatalog.Item> items = ForgeCatalog.Instance.Match(signature);
             ForgeSession session = new ForgeSession { Item = items.Count > 0 ? items[0] : null };
             session.Commit(panel);
+            System.Diagnostics.Stopwatch clock = System.Diagnostics.Stopwatch.StartNew();
             Advice advice = ForgeAdvisor.Advise(panel, new ItemGoal(), new ForgeStore(), session);
+            long first = clock.ElapsedMilliseconds;
+            clock.Restart();
+            ForgeAdvisor.Advise(panel, new ItemGoal(), new ForgeStore(), session);
             StringBuilder report = new StringBuilder();
+            report.AppendLine("conseil calculé en " + first + " ms (premier), puis " + clock.ElapsedMilliseconds + " ms");
             report.AppendLine("objet : " + (session.Item != null ? session.Item.Name + " (niv. " + session.Item.Level + ")" : "inconnu"));
             foreach (ForgeLine line in panel.Lines)
             {
