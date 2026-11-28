@@ -36,4 +36,9 @@
     <EmbeddedResource Include="assets\icones\*.ico" LogicalName="icones.%(Filename)%(Extension)" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- Essai PP-OCRv5 (src\PaddleOcr.cs) : moteur ONNX Runtime de Microsoft, licence MIT. -->
+    <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.22.0" />
+  </ItemGroup>
+
 </Project>

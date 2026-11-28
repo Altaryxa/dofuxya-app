@@ -228,6 +228,16 @@ namespace DofuxyaManager
             return reads;
         }
 
+        // Lignes lues par la reconnaissance de Windows a une taille donnee (essai --essai-ocr).
+        public static List<string> RawLines(Bitmap image, double scale)
+        {
+            List<Word> words;
+            List<string> lines;
+            if (scale == 1) Recognize(image, out words, out lines, 1);
+            else using (Bitmap big = Enlarge(image, scale)) Recognize(big, out words, out lines, scale);
+            return lines;
+        }
+
         private static Bitmap Enlarge(Bitmap image, double scale)
         {
             Bitmap big = new Bitmap((int)Math.Round(image.Width * scale), (int)Math.Round(image.Height * scale), PixelFormat.Format32bppArgb);
