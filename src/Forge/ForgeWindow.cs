@@ -7,9 +7,11 @@ using System.Windows.Media;
 
 namespace DofuxyaManager.Forge
 {
-    // Fenetre de l'assistant de forgemagie, en onglets : Suivi (prochaine rune, lignes et leur etat), Objectif (cible,
+    // Panneau de l'assistant de forgemagie, en onglets : Suivi (prochaine rune, lignes et leur etat), Objectif (cible,
     // marge, role de chaque ligne, exo), Stock et couts (stock et prix des runes), Analyse (passes de la session,
-    // taux observes et chances apprises). Ouverte depuis l'onglet Options ; reglages enregistres dans forgemagie.json.
+    // taux observes et chances apprises). Translucide, au premier plan, il s'ouvre tout seul avec l'atelier (sans
+    // prendre la main au jeu) et se referme avec lui ; sa place et sa taille sont gardees dans forgemagie.json. Il se
+    // cache quand ni le jeu ni Dofuxya ne sont au premier plan.
     internal sealed class ForgeWindow : Window
     {
         private static readonly string[] Tabs = { "Suivi", "Objectif", "Stock et coûts", "Analyse" };
@@ -17,24 +19,64 @@ namespace DofuxyaManager.Forge
         private readonly StackPanel body = new StackPanel();
         private readonly List<Button> tabButtons = new List<Button>();
         private int tab;
+        private IntPtr game;                 // fenetre du jeu dont l'atelier est ouvert
+        private bool wanted;                 // atelier ouvert et panneau pas ferme a la main
+        private readonly System.Windows.Threading.DispatcherTimer saveTimer = new System.Windows.Threading.DispatcherTimer();
+
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
 
         public ForgeWindow(ForgeWatcher watcher)
         {
             this.watcher = watcher;
             Title = "Dofuxya - forgemagie";
-            Width = 600;
-            Height = 700;
-            Background = Ui.Paint(Ui.ColGround);
-            WindowStartupLocation = WindowStartupLocation.CenterScreen;
+            WindowStyle = WindowStyle.None;
+            AllowsTransparency = true;
+            ResizeMode = ResizeMode.CanResizeWithGrip;
+            Background = Brushes.Transparent;
+            Topmost = true;
+            ShowInTaskbar = false;
+            ShowActivated = false;   // s'ouvre sans prendre la main au jeu
+            MinWidth = 380;
+            MinHeight = 260;
+            RestoreBounds();
 
+            Border frame = new Border
+            {
+                Background = new SolidColorBrush(Color.FromArgb(0xD9, 0x2a, 0x2d, 0x33)),   // translucide
+                BorderBrush = Ui.Paint("#f2c94c"),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(8),
+            };
             DockPanel root = new DockPanel();
-            StackPanel bar = new StackPanel { Orientation = Orientation.Horizontal, Background = Ui.Paint(Ui.ColDeep) };
+            frame.Child = root;
+
+            // Barre de titre : on y attrape le panneau pour le deplacer.
+            DockPanel title = new DockPanel { Background = new SolidColorBrush(Color.FromArgb(0xE6, 0x1d, 0x20, 0x25)) };
+            Button close = Ui.MakeFlat("×", delegate { wanted = false; Hide(); });
+            close.FontSize = 16;
+            close.Padding = new Thickness(12, 2, 12, 4);
+            close.ToolTip = "Masquer jusqu'à la prochaine ouverture de l'atelier";
+            DockPanel.SetDock(close, Dock.Right);
+            title.Children.Add(close);
+            TextBlock caption = Ui.Text("Forgemagie", 13, true, "#f2c94c");
+            caption.Margin = new Thickness(12, 6, 0, 6);
+            caption.VerticalAlignment = VerticalAlignment.Center;
+            title.Children.Add(caption);
+            title.MouseLeftButtonDown += delegate(object sender, System.Windows.Input.MouseButtonEventArgs e)
+            {
+                if (e.ButtonState == System.Windows.Input.MouseButtonState.Pressed) DragMove();
+            };
+            DockPanel.SetDock(title, Dock.Top);
+            root.Children.Add(title);
+
+            StackPanel bar = new StackPanel { Orientation = Orientation.Horizontal };
             for (int i = 0; i < Tabs.Length; i++)
             {
                 int index = i;
                 Button button = Ui.MakeFlat(Tabs[i], delegate { tab = index; Rebuild(); });
                 button.FontSize = 14;
-                button.Padding = new Thickness(14, 10, 14, 10);
+                button.Padding = new Thickness(12, 8, 12, 8);
                 tabButtons.Add(button);
                 bar.Children.Add(button);
             }
@@ -42,8 +84,82 @@ namespace DofuxyaManager.Forge
             root.Children.Add(bar);
             body.Margin = new Thickness(18, 12, 18, 18);
             root.Children.Add(new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = body });
-            Content = root;
+            Content = frame;
+
+            // Place gardee : enregistree une demi-seconde apres le dernier deplacement ou redimensionnement.
+            saveTimer.Interval = TimeSpan.FromMilliseconds(500);
+            saveTimer.Tick += delegate { saveTimer.Stop(); SaveBounds(); };
+            LocationChanged += delegate { saveTimer.Stop(); saveTimer.Start(); };
+            SizeChanged += delegate { saveTimer.Stop(); saveTimer.Start(); };
+
+            // Visible seulement quand le jeu (ou Dofuxya) est au premier plan.
+            System.Windows.Threading.DispatcherTimer follow = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
+            follow.Tick += delegate { Follow(); };
+            follow.Start();
             Rebuild();
+        }
+
+        // Atelier ouvert ou ferme (fil de l'interface).
+        public void Atelier(bool open, IntPtr window)
+        {
+            if (open && !wanted && game != window) { wanted = true; Rebuild(); }
+            if (open) game = window;
+            if (!open) { wanted = false; game = IntPtr.Zero; Hide(); }
+            Follow();
+        }
+
+        // Ouverture a la main (bouton des Options) : visible tant qu'on ne le ferme pas, meme sans atelier.
+        public void ShowNow()
+        {
+            wanted = true;
+            Rebuild();
+            Show();
+            Activate();
+        }
+
+        private void Follow()
+        {
+            if (!wanted) { if (IsVisible) Hide(); return; }
+            IntPtr foreground = Native.GetForegroundWindow();
+            uint process;
+            GetWindowThreadProcessId(foreground, out process);
+            bool ours = process == (uint)Environment.ProcessId;
+            bool show = ours || (game != IntPtr.Zero ? foreground == game : true);
+            if (show && !IsVisible) Show();
+            else if (!show && IsVisible) Hide();
+        }
+
+        private void RestoreBounds()
+        {
+            double[] b = watcher.Store.PanelBounds;
+            if (b != null && b.Length == 4 && b[2] >= 300 && b[3] >= 200
+                && b[0] >= SystemParameters.VirtualScreenLeft - 50 && b[1] >= SystemParameters.VirtualScreenTop - 20
+                && b[0] < SystemParameters.VirtualScreenLeft + SystemParameters.VirtualScreenWidth - 80
+                && b[1] < SystemParameters.VirtualScreenTop + SystemParameters.VirtualScreenHeight - 60)
+            {
+                WindowStartupLocation = WindowStartupLocation.Manual;
+                Left = b[0];
+                Top = b[1];
+                Width = b[2];
+                Height = b[3];
+                return;
+            }
+            // Premiere fois : a droite de l'ecran principal.
+            Width = 560;
+            Height = 680;
+            WindowStartupLocation = WindowStartupLocation.Manual;
+            Left = SystemParameters.WorkArea.Right - Width - 20;
+            Top = SystemParameters.WorkArea.Top + 80;
+        }
+
+        private void SaveBounds()
+        {
+            if (WindowState != WindowState.Normal || ActualWidth < 1) return;
+            lock (watcher.Store)
+            {
+                watcher.Store.PanelBounds = new[] { Left, Top, ActualWidth, ActualHeight };
+                watcher.Store.Save();
+            }
         }
 
         // Apres chaque lecture de l'atelier : Suivi et Analyse se mettent a jour ; les onglets de saisie attendent

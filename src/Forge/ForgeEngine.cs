@@ -122,6 +122,8 @@ namespace DofuxyaManager.Forge
         [JsonPropertyName("marge")] public int DefaultMargin { get; set; } = 1;
         [JsonPropertyName("prix")] public Dictionary<int, long> Prices { get; set; } = new Dictionary<int, long>();
         [JsonPropertyName("objets")] public Dictionary<int, ItemGoal> Items { get; set; } = new Dictionary<int, ItemGoal>();
+        // Place du panneau de l'assistant (pixels WPF), gardee d'une session a l'autre ; 0 = place par defaut.
+        [JsonPropertyName("panneau")] public double[] PanelBounds { get; set; }
         // Stock de chaque rune (saisi, puis decompte a chaque passe) ; absent = inconnu.
         [JsonPropertyName("stock")] public Dictionary<int, int> Stock { get; set; } = new Dictionary<int, int>();
         // Issues observees par case du modele : [succes critiques, neutres, echecs] (apprentissage des chances).

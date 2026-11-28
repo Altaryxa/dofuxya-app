@@ -47,23 +47,28 @@ namespace DofuxyaManager
                 lastMessage = "Forgemagie : " + outcome + (pass.Rune != null ? " (" + ForgeAdvisor.ShortName(pass.Rune) + ")" : "") + " · " + pass.Detail;
                 UpdateStatus();
             }
-            if (forgeWindow != null && forgeWindow.IsVisible) forgeWindow.Refresh();
+            // Panneau de l'assistant : ouvert avec l'atelier, ferme avec lui.
+            if (!state.Busy)
+            {
+                if (forgeWindow == null && state.Visible) forgeWindow = new ForgeWindow(forgeWatcher);
+                if (forgeWindow != null)
+                {
+                    forgeWindow.Atelier(state.Visible, state.Window);
+                    if (forgeWindow.IsVisible) forgeWindow.Refresh();
+                }
+            }
         }
 
         private void HideForge()
         {
             if (forgeOverlay != null) forgeOverlay.Hide();
+            if (forgeWindow != null) forgeWindow.Atelier(false, IntPtr.Zero);
         }
 
         private void ShowForgeWindow()
         {
-            if (forgeWindow == null || !forgeWindow.IsLoaded)
-            {
-                forgeWindow = new ForgeWindow(forgeWatcher);
-                forgeWindow.Owner = this;
-            }
-            forgeWindow.Show();
-            forgeWindow.Activate();
+            if (forgeWindow == null) forgeWindow = new ForgeWindow(forgeWatcher);
+            forgeWindow.ShowNow();
         }
     }
 }
