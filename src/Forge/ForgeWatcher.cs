@@ -43,6 +43,7 @@ namespace DofuxyaManager.Forge
         private int hoverKey = -1;
         private DateTime hoverSince;
         private bool hoverDone;
+        private byte[] chatSeen, chatPrevious;   // empreintes de la derniere ligne du chat (lue / precedente)
 
         [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
         private struct POINT { public int X, Y; }
@@ -126,6 +127,7 @@ namespace DofuxyaManager.Forge
                 if (image == null) return 500;
                 if (image.Size != layout.Client) { layout = null; return 50; }   // fenetre redimensionnee : on repere a nouveau
                 ReadTooltip(hWnd, image);
+                CheckChat(hWnd, image);
                 byte[] signature = Signature(image, layout);
                 if (!Differs(signature, processed))
                 {
@@ -257,6 +259,42 @@ namespace DofuxyaManager.Forge
             }
             Journal("bulle " + rune.Name + " : " + quantity + " en stock" + (price > 0 ? ", prix moyen " + price : ""));
             Process(hWnd, panel, false);   // conseil a jour (stock, couts)
+        }
+
+        // Derniere ligne du chat : si le jeu refuse la rune (« Cette caractéristique ne peut pas être davantage améliorée
+        // sur cet objet actuellement »), la ligne conseillee est bloquee pour cet objet et le conseil passe a une autre.
+        private void CheckChat(IntPtr hWnd, Bitmap image)
+        {
+            if (layout.Chat.IsEmpty || Session == null || Session.Panel == null) return;
+            byte[] chat = Area(image, layout.Chat);
+            if (!Differs(chat, chatSeen)) { chatPrevious = chat; return; }
+            if (Differs(chat, chatPrevious)) { chatPrevious = chat; return; }   // attendre une image stable
+            chatSeen = chat;
+            string text = ForgeReader.ReadChat(image, layout);
+            string key = ForgeCatalog.LabelKey(text, false);
+            if (!key.Contains("davantageameliore") && !key.Contains("peutpasetredavantage")) return;
+            Advice last = Session.LastAdvice;
+            if (last == null || last.Line == null || last.Line.Effect == null) return;
+            Session.Blocked.Add(last.Line.Effect.Id);
+            Journal("refusée par le jeu : " + last.Line.Effect.Name + " (" + text + ")");
+            Process(hWnd, Session.Panel, false);
+        }
+
+        private static byte[] Area(Bitmap image, Rectangle area)
+        {
+            Rectangle zone = Rectangle.Intersect(area, new Rectangle(0, 0, image.Width, image.Height));
+            if (zone.Width < 2 || zone.Height < 2) return new byte[0];
+            List<byte> samples = new List<byte>();
+            System.Drawing.Imaging.BitmapData data = image.LockBits(zone, System.Drawing.Imaging.ImageLockMode.ReadOnly,
+                System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+            byte[] row = new byte[zone.Width * 4];
+            for (int y = 0; y < zone.Height; y += 2)
+            {
+                System.Runtime.InteropServices.Marshal.Copy(new IntPtr(data.Scan0.ToInt64() + (long)y * data.Stride), row, 0, row.Length);
+                for (int x = 0; x < zone.Width; x += 2) samples.Add((byte)((row[x * 4] + row[x * 4 + 1] * 2 + row[x * 4 + 2]) / 4));
+            }
+            image.UnlockBits(data);
+            return samples.ToArray();
         }
 
         private static string Digits(string text)

@@ -81,6 +81,7 @@ namespace DofuxyaManager.Forge
             public RectangleF? Modif;
             public float PaX, Step, H, U;
             public Rectangle Table, History, ReliquatZone, Values;
+            public Rectangle Chat;           // derniere ligne du chat (messages du jeu sur la forgemagie)
             public string Profession = "";
             public Size Client;
             internal List<Anchor> Words;
@@ -137,7 +138,34 @@ namespace DofuxyaManager.Forge
                 layout.ReliquatZone = Clip(Rectangle.FromLTRB((int)(reliquat.Box.X - h * 0.3f), (int)(reliquat.Box.Y - h * 0.6f),
                     (int)(reliquat.Box.Right + h * 5), (int)(reliquat.Box.Bottom + h * 0.6f)), window);
             }
+            // Derniere ligne du chat : la plus basse qui commence par une heure (« [20:36] »).
+            Anchor lastChat = null;
+            foreach (Anchor a in words)
+            {
+                if (!ChatTime.IsMatch(a.Text)) continue;
+                if (lastChat == null || a.Box.Y > lastChat.Box.Y) lastChat = a;
+            }
+            if (lastChat != null)
+            {
+                layout.Chat = Clip(Rectangle.FromLTRB((int)(lastChat.Box.X - h * 0.5f), (int)(lastChat.Box.Y - lastChat.Box.Height * 0.6f),
+                    (int)(lastChat.Box.X + window.Width * 0.42f), (int)(lastChat.Box.Bottom + lastChat.Box.Height * 0.6f)), window);
+            }
             return layout;
+        }
+
+        private static readonly Regex ChatTime = new Regex(@"^\[?\d{1,2}:\d{2}[\]1l)]?$");
+
+        // Message du jeu dans la derniere ligne du chat (PP-OCRv5), ou "" s'il n'y a rien de lisible.
+        public static string ReadChat(Bitmap window, Layout layout)
+        {
+            PaddleOcr engine = ScreenReader.PaddleEngine();
+            if (engine == null || layout.Chat.Width < 30 || layout.Chat.Height < 8) return "";
+            StringBuilder text = new StringBuilder();
+            using (Bitmap crop = window.Clone(layout.Chat, PixelFormat.Format24bppRgb))
+            {
+                foreach (PaddleOcr.Line line in engine.Read(crop, 320)) if (line.Score >= 0.6) text.Append(line.Text).Append(' ');
+            }
+            return text.ToString().Trim();
         }
 
         // Lecture complete (reperes, tableau, historique, reliquat) ; null si aucun atelier n'est visible.
@@ -553,6 +581,7 @@ namespace DofuxyaManager.Forge
                 {
                     Layout layout = Locate(image);
                     long locate = clock.ElapsedMilliseconds;
+                    if (layout != null) report.AppendLine("chat (dernière ligne) : « " + ReadChat(image, layout) + " »");
                     ForgePanel panel = layout != null ? Read(image, layout) : null;
                     if (panel == null) { report.AppendLine("pas d'atelier"); continue; }
                     long full = clock.ElapsedMilliseconds;

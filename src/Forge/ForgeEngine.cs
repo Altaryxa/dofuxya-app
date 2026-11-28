@@ -269,18 +269,28 @@ namespace DofuxyaManager.Forge
                 return advice;
             }
 
-            // Candidats (ligne, rune). On evite qu'une rune depasse la cible quand une plus petite convient.
+            // Candidats (ligne, rune). On evite qu'une rune depasse la cible quand une plus petite convient, et on
+            // respecte les regles du jeu (voir Allowed).
             Candidate best = null;
+            List<string> refused = new List<string>();
             foreach (ForgeLine line in needs)
             {
                 LineGoal lineGoal = GoalOf(goal, line);
                 int target = TargetOf(lineGoal, line);
+                if (session != null && session.Blocked.Contains(line.Effect.Id))
+                {
+                    refused.Add(line.Effect.Name + " (refusée par le jeu)");
+                    continue;
+                }
+                if (line.Value < 0) continue;   // jamais de rune sur une ligne negative
                 List<ForgeCatalog.Rune> runes = RunesOf(catalog, line.Effect.Id);
                 for (int i = 0; i < runes.Count; i++)
                 {
                     ForgeCatalog.Rune rune = runes[i];
                     if (line.Value + rune.Bonus > target && i > 0) continue;
                     if (store.StockOf(rune.Id) == 0) continue;   // plus de cette rune
+                    string why = Allowed(panel, line, rune.Bonus);
+                    if (why != null) { if (!refused.Contains(line.Effect.Name + " (" + why + ")")) refused.Add(line.Effect.Name + " (" + why + ")"); continue; }
                     Candidate c = new Candidate();
                     c.Line = line;
                     c.Rune = rune;
@@ -296,9 +306,11 @@ namespace DofuxyaManager.Forge
             }
             if (best == null)
             {
-                advice.Status = "Aucune rune disponible pour les lignes à monter (stock épuisé ?).";
+                advice.Status = refused.Count > 0 ? "Aucune rune possible : " + string.Join(", ", refused.ToArray()) + "."
+                    : "Aucune rune disponible pour les lignes à monter (stock épuisé ?).";
                 return advice;
             }
+            if (refused.Count > 0) advice.Warnings.Add("Écartées : " + string.Join(", ", refused.ToArray()) + ".");
             // Aucune rune sure : avant de prendre le risque, monter une ligne sacrifiable restee a 0 (un echec aura de
             // quoi puiser ailleurs que dans les lignes visees), si sa rune n'est pas plus lourde que celle du risque.
             if (!best.Safe)
@@ -316,7 +328,7 @@ namespace DofuxyaManager.Forge
             }
             // Prix connus : sur la ligne choisie, la rune la moins chere par point de poids gagne (parmi les sures si la
             // rune choisie est sure, sans depasser la cible quand une plus petite convient).
-            Candidate cheaper = Cheaper(best, goal, store, session, catalog, reliquat);
+            Candidate cheaper = Cheaper(panel, best, goal, store, session, catalog, reliquat);
             bool byCost = cheaper != null && cheaper.Rune.Id != best.Rune.Id;
             if (cheaper != null) best = cheaper;
             Fill(advice, best, reliquat, store);
@@ -326,7 +338,44 @@ namespace DofuxyaManager.Forge
             return advice;
         }
 
-        private static Candidate Cheaper(Candidate best, ItemGoal goal, ForgeStore store, ForgeSession session,
+        // Regles du jeu (guides de forgemagie, reprises d'Assistant Forge) : null si la rune peut passer, sinon la raison.
+        // - « over + exo » de l'objet (poids au-dessus des maximums et poids des lignes exo) plafonne a 101 ;
+        // - l'over d'une ligne ne depasse pas 101 de poids ;
+        // - pas d'over tant qu'une exo est posee.
+        public const double OverLimit = 101;
+
+        public static string Allowed(ForgePanel panel, ForgeLine line, int bonus)
+        {
+            if (line.Effect == null || line.Effect.Weight <= 0) return null;
+            int after = line.Value + bonus;
+            if (line.Max <= 0 || after <= line.Max) return null;   // sous le maximum (ou ligne exo, voir AdviseExo)
+            double lineOver = (after - line.Max) * line.Effect.Weight;
+            if (lineOver > OverLimit + 1e-9) return "over de la ligne > 101";
+            if (HasExo(panel, null)) return "over impossible avec une exo posée";
+            double total = OverWeight(panel, line) + lineOver;
+            if (total > OverLimit + 1e-9) return "over + exo de l'objet > 101";
+            return null;
+        }
+
+        // Poids « over + exo » de l'objet, sans la ligne donnee.
+        public static double OverWeight(ForgePanel panel, ForgeLine except)
+        {
+            double total = 0;
+            foreach (ForgeLine l in panel.Lines)
+            {
+                if (l == except || l.Effect == null || l.Effect.Weight <= 0 || l.Value <= 0) continue;
+                if (l.Max <= 0) total += l.Value * l.Effect.Weight;             // exo
+                else if (l.Value > l.Max) total += (l.Value - l.Max) * l.Effect.Weight;   // over
+            }
+            return total;
+        }
+
+        private static bool HasExo(ForgePanel panel, ForgeLine except)
+        {
+            return panel.Lines.Exists(delegate(ForgeLine l) { return l != except && l.Effect != null && l.Max <= 0 && l.Value > 0; });
+        }
+
+        private static Candidate Cheaper(ForgePanel panel, Candidate best, ItemGoal goal, ForgeStore store, ForgeSession session,
             ForgeCatalog catalog, double reliquat)
         {
             ForgeLine line = best.Line;
@@ -340,7 +389,7 @@ namespace DofuxyaManager.Forge
                 long price = store.Price(rune.Id);
                 if (price <= 0) return null;   // un prix manque : pas de comparaison (la regle habituelle s'applique)
                 if (line.Value + rune.Bonus > target && i > 0) continue;
-                if (store.StockOf(rune.Id) == 0) continue;
+                if (store.StockOf(rune.Id) == 0 || Allowed(panel, line, rune.Bonus) != null) continue;
                 double weight = rune.Bonus * line.Effect.Weight;
                 bool safe = weight <= reliquat + 1e-9;
                 if (best.Safe && !safe) continue;
@@ -433,6 +482,13 @@ namespace DofuxyaManager.Forge
                 return advice;
             }
             ForgeCatalog.Rune rune = runes[0];
+            double exoWeight = rune.Bonus * effect.Weight;
+            if (OverWeight(panel, null) + exoWeight > OverLimit + 1e-9)
+            {
+                advice.Status = "Jet presque parfait. Exo impossible : over présent (poids " + Number(OverWeight(panel, null))
+                    + ") + exo (" + Number(exoWeight) + ") dépasseraient 101.";
+                return advice;
+            }
             advice.Rune = rune;
             advice.Chances = ForgeModel.Exo();
             advice.Stock = store.StockOf(rune.Id);
@@ -530,6 +586,8 @@ namespace DofuxyaManager.Forge
         public ForgePanel Panel;             // dernier etat confirme
         public readonly List<ForgePass> Passes = new List<ForgePass>();
         public Advice LastAdvice;
+        // Lignes refusees par le jeu (« ne peut pas être davantage améliorée ») : levees des qu'une ligne baisse.
+        public readonly HashSet<int> Blocked = new HashSet<int>();
         private ForgePanel pending;          // etat lu une fois, en attente de confirmation
 
         public int Count(Outcome outcome)
@@ -561,7 +619,11 @@ namespace DofuxyaManager.Forge
             Panel = panel;
             pending = null;
             ForgePass pass = Compare(before, panel);
-            if (pass != null) Passes.Add(pass);
+            if (pass != null)
+            {
+                Passes.Add(pass);
+                if (pass.Detail.Contains(" -") || pass.Detail.StartsWith("-")) Blocked.Clear();   // du poids s'est libere
+            }
             return pass;
         }
 
