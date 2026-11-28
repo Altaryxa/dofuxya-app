@@ -39,7 +39,7 @@ namespace DofuxyaManager.Forge
             ShowActivated = false;   // s'ouvre sans prendre la main au jeu
             MinWidth = 380;
             MinHeight = 260;
-            RestoreBounds();
+            RestorePlace();
 
             Border frame = new Border
             {
@@ -88,7 +88,7 @@ namespace DofuxyaManager.Forge
 
             // Place gardee : enregistree une demi-seconde apres le dernier deplacement ou redimensionnement.
             saveTimer.Interval = TimeSpan.FromMilliseconds(500);
-            saveTimer.Tick += delegate { saveTimer.Stop(); SaveBounds(); };
+            saveTimer.Tick += delegate { saveTimer.Stop(); SavePlace(); };
             LocationChanged += delegate { saveTimer.Stop(); saveTimer.Start(); };
             SizeChanged += delegate { saveTimer.Stop(); saveTimer.Start(); };
 
@@ -129,7 +129,7 @@ namespace DofuxyaManager.Forge
             else if (!show && IsVisible) Hide();
         }
 
-        private void RestoreBounds()
+        private void RestorePlace()
         {
             double[] b = watcher.Store.PanelBounds;
             if (b != null && b.Length == 4 && b[2] >= 300 && b[3] >= 200
@@ -152,7 +152,7 @@ namespace DofuxyaManager.Forge
             Top = SystemParameters.WorkArea.Top + 80;
         }
 
-        private void SaveBounds()
+        private void SavePlace()
         {
             if (WindowState != WindowState.Normal || ActualWidth < 1) return;
             lock (watcher.Store)

@@ -9,8 +9,8 @@ using System.Windows.Shapes;
 namespace DofuxyaManager.Forge
 {
     // Fenetre transparente posee au-dessus de la fenetre du jeu quand l'atelier de forgemagie est ouvert : elle encadre
-    // la ligne a travailler et la case de la rune conseillee, avec une bulle (rune, chances, raison). Elle laisse passer
-    // les clics (rien n'est envoye au jeu, rien n'est dessine dans le jeu) et reste visible des captures d'ecran.
+    // seulement la ligne a travailler et la case de la rune conseillee (le detail est dans le panneau de l'assistant).
+    // Elle laisse passer les clics (rien n'est envoye au jeu, rien n'est dessine dans le jeu).
     internal sealed class ForgeOverlay : Window
     {
         private const int GWL_EXSTYLE = -20;
@@ -119,7 +119,6 @@ namespace DofuxyaManager.Forge
                 bubbleX = u(panel.Table.Right) + 12;
                 bubbleY = u(panel.Table.Y);
             }
-            AddBubble(advice, bubbleX, bubbleY);
         }
 
         private void AddFrame(double x, double y, double w, double h, Brush color, double thickness, double radius)
