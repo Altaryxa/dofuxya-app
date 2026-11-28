@@ -68,6 +68,8 @@ namespace DofuxyaManager
             ScrollViewer scroll = new ScrollViewer();
             scroll.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
             scroll.Padding = new Thickness(18, 0, 18, 12);
+            // Hauteur fixe : 8 lignes, la liste defile au-dela.
+            scroll.Height = 8 * RowPitch + 12;
             scroll.Content = rowsPanel;
             page.Children.Add(scroll);
             return page;
@@ -77,15 +79,15 @@ namespace DofuxyaManager
         // carte que le rang a gauche.
         private const double CycleColumn = 44;
 
+        // Hauteur d'une ligne : bord (2) + marge interieure (2 x 9) + bouton d'icone (46) + ecart (6).
+        private const double RowPitch = 2 + 18 + 46 + 6;
+
         private static void AddColumns(Grid grid)
         {
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(44) });
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(56) });
-            ColumnDefinition nameColumn = new ColumnDefinition();
-            nameColumn.Width = GridLength.Auto;
-            nameColumn.MinWidth = 150;
-            nameColumn.SharedSizeGroup = "nom";
-            grid.ColumnDefinitions.Add(nameColumn);
+            // Noms : la place qui reste dans la fenetre (largeur fixe) ; un nom trop long finit par « … ».
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(108) });
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(118) });
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(CycleColumn) });
@@ -231,7 +233,9 @@ namespace DofuxyaManager
             StackPanel names = new StackPanel();
             names.VerticalAlignment = VerticalAlignment.Center;
             names.Margin = new Thickness(0, 0, 14, 0);
-            TextBlock nameText = Ui.Text(named ? window.Name : "(en attente d'un personnage)", 15, true, Ui.ColText);
+            TextBlock nameText = Ui.Text(named ? window.Name : "En attente…", 15, true, named ? Ui.ColText : Ui.ColMuted);
+            nameText.TextTrimming = TextTrimming.CharacterEllipsis;
+            if (named) nameText.ToolTip = window.Name;
             names.Children.Add(nameText);
             SiteCharacter siteCharacter = SiteCharacterOf(window);
             if (siteCharacter != null)
@@ -239,14 +243,16 @@ namespace DofuxyaManager
                 // Perso du compte lie : nom en vert, un clic dessus ouvre sa fiche sur le site.
                 nameText.Foreground = Ui.Paint(Ui.ColAccent);
                 nameText.Cursor = Cursors.Hand;
-                Ui.SetTip(nameText, "Ouvrir sa fiche sur le site.");
+                Ui.SetTip(nameText, window.Name + " : ouvrir sa fiche sur le site.");
                 nameText.MouseEnter += delegate { nameText.TextDecorations = TextDecorations.Underline; };
                 nameText.MouseLeave += delegate { nameText.TextDecorations = null; };
                 nameText.MouseLeftButtonUp += delegate { OpenCharacterSheet(siteCharacter); };
             }
             string detail = window.ClassName.Length > 0 ? window.ClassName + " · " + window.Game : window.Game;
             if (named && window.Key == settings.LeaderKey) detail += " · principal";
-            names.Children.Add(Ui.Text(detail, 12, false, Ui.ColMuted));
+            TextBlock detailText = Ui.Text(detail, 12, false, Ui.ColMuted);
+            detailText.TextTrimming = TextTrimming.CharacterEllipsis;
+            names.Children.Add(detailText);
             Grid.SetColumn(names, 2);
             grid.Children.Add(names);
 

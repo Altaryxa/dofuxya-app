@@ -93,12 +93,17 @@ namespace DofuxyaManager
         private bool quitting;
         private bool trayHintShown;
 
+        // Cadre (2) + marges de la liste (2 x 31) + colonnes fixes de l'onglet Equipe (370) + noms (174) ;
+        // les onglets Raccourcis et Options (560 + 2 x 22) y tiennent aussi.
+        private const double WindowWidth = 2 + 62 + 370 + 174;
+
         public MainWindow()
         {
             Title = "Dofuxya";
-            // La fenetre prend exactement la taille de son contenu : rien de rogne, pas de defilement
-            // (sauf si la liste depasse la hauteur de l'ecran).
-            SizeToContent = SizeToContent.WidthAndHeight;
+            // Taille fixe : largeur d'une liste de persos connectes (voir WindowWidth), hauteur d'une liste de
+            // 8 fenetres (voir RowPitch) ; au-dela, la liste defile. Elle ne bouge plus selon ce qui est ouvert.
+            Width = WindowWidth;
+            SizeToContent = SizeToContent.Height;
             ResizeMode = ResizeMode.CanMinimize;
             MaxHeight = SystemParameters.WorkArea.Height;
             ContentRendered += delegate { InvalidateMeasure(); };

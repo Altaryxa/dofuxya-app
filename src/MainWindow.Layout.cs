@@ -138,6 +138,9 @@ namespace DofuxyaManager
             statusText.Foreground = Ui.Paint(Ui.ColMuted);
             statusText.TextWrapping = TextWrapping.Wrap;
             statusText.MaxWidth = 600;
+            // Place de deux lignes toujours gardee (la fenetre ne change pas de hauteur) ; le reste au survol.
+            statusText.Height = 34;
+            statusText.TextTrimming = TextTrimming.CharacterEllipsis;
             statusText.HorizontalAlignment = HorizontalAlignment.Left;
             statusText.Margin = new Thickness(0, 8, 0, 0);
             footerPanel.Children.Add(statusText);
@@ -277,7 +280,8 @@ namespace DofuxyaManager
             string text = refusedText;
             if (lastMessage.Length > 0) text += (text.Length > 0 ? "\n" : "") + lastMessage;
             statusText.Text = text;
-            statusText.Visibility = text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+            statusText.ToolTip = text.Length > 0 ? text : null;
+            statusText.Visibility = text.Length > 0 ? Visibility.Visible : Visibility.Hidden;
             if (manualButton != null)
             {
                 manualButton.Visibility = IsManualOrder() ? Visibility.Visible : Visibility.Collapsed;
