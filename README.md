@@ -45,7 +45,7 @@ par Windows pour ta session, et tu peux retirer l'accès depuis ton profil sur l
 
 ## Développement
 
-`build.bat` compile `Dofuxya.exe` avec le compilateur C# fourni avec Windows (.NET Framework 4) : rien à installer.
+`build.bat` compile `Dofuxya.exe` (.NET 10, WPF) avec le kit de compilation .NET 10 (`winget install Microsoft.DotNet.SDK.10`). L'exe contient le moteur .NET : rien à installer pour le joueur.
 Chaque tag `vX.Y.Z` poussé sur GitHub publie une version
 ([.github/workflows/release.yml](.github/workflows/release.yml)) : la page de téléchargement et la mise à jour
 automatique suivent d'elles-mêmes.

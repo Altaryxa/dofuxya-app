@@ -7,7 +7,6 @@ using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
-using System.Web.Script.Serialization;
 
 namespace DofuxyaManager
 {
@@ -198,7 +197,7 @@ namespace DofuxyaManager
             if (body != null)
             {
                 request.ContentType = "application/json; charset=utf-8";
-                byte[] payload = Encoding.UTF8.GetBytes(NewJson().Serialize(body));
+                byte[] payload = Encoding.UTF8.GetBytes(Json.Serialize(body));
                 using (Stream stream = request.GetRequestStream()) stream.Write(payload, 0, payload.Length);
             }
             try
@@ -224,13 +223,6 @@ namespace DofuxyaManager
             }
         }
 
-        // Un convertisseur par appel : les envois partent de plusieurs fils a la fois, et
-        // JavaScriptSerializer n'est pas garanti sur entre fils.
-        private static JavaScriptSerializer NewJson()
-        {
-            return new JavaScriptSerializer();
-        }
-
         private static Dictionary<string, object> Read(HttpWebResponse response)
         {
             using (StreamReader reader = new StreamReader(response.GetResponseStream(), Encoding.UTF8))
@@ -238,7 +230,7 @@ namespace DofuxyaManager
                 string text = reader.ReadToEnd();
                 try
                 {
-                    return NewJson().Deserialize<Dictionary<string, object>>(text) ?? new Dictionary<string, object>();
+                    return Json.DeserializeObject(text) ?? new Dictionary<string, object>();
                 }
                 catch (Exception)
                 {

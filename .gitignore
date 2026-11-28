@@ -5,3 +5,7 @@
 Dofuxya.exe
 src/AppVersion.cs
 publication/
+
+# Compilation .NET
+bin/
+obj/

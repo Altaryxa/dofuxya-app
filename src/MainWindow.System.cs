@@ -144,7 +144,7 @@ namespace DofuxyaManager
                     if (key == null) return;
                     if (enabled)
                     {
-                        string exe = Assembly.GetExecutingAssembly().Location;
+                        string exe = Environment.ProcessPath;
                         key.SetValue(RunName, "\"" + exe + "\" --reduit");
                         lastMessage = "Dofuxya se lancera avec Windows, réduit dans la zone de notification.";
                     }
@@ -172,20 +172,20 @@ namespace DofuxyaManager
                 System.Drawing.Icon icon = null;
                 try
                 {
-                    icon = System.Drawing.Icon.ExtractAssociatedIcon(Assembly.GetExecutingAssembly().Location);
+                    icon = System.Drawing.Icon.ExtractAssociatedIcon(Environment.ProcessPath);
                 }
                 catch (Exception)
                 {
                 }
                 tray.Icon = icon != null ? icon : System.Drawing.SystemIcons.Application;
 
-                System.Windows.Forms.ContextMenu menu = new System.Windows.Forms.ContextMenu();
-                menu.MenuItems.Add("À propos…", delegate { ShowAbout(); });
-                menu.MenuItems.Add("Rafraîchir / trier", delegate { RefreshAll(true); });
-                menu.MenuItems.Add("Configurer", delegate { ShowMain(); });
-                menu.MenuItems.Add("-");
-                menu.MenuItems.Add("Quitter", delegate { Quit(); });
-                tray.ContextMenu = menu;
+                System.Windows.Forms.ContextMenuStrip menu = new System.Windows.Forms.ContextMenuStrip();
+                menu.Items.Add("À propos…", null, delegate { ShowAbout(); });
+                menu.Items.Add("Rafraîchir / trier", null, delegate { RefreshAll(true); });
+                menu.Items.Add("Configurer", null, delegate { ShowMain(); });
+                menu.Items.Add(new System.Windows.Forms.ToolStripSeparator());
+                menu.Items.Add("Quitter", null, delegate { Quit(); });
+                tray.ContextMenuStrip = menu;
                 tray.DoubleClick += delegate { ShowMain(); };
                 tray.Visible = true;
             }

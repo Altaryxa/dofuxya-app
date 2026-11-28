@@ -23,6 +23,11 @@ jobs:
           Set-Content -Path numero-version.txt -Value $version -Encoding ascii
           "VERSION=$version" >> $env:GITHUB_ENV
 
+      - name: Kit de compilation .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
       - name: Inno Setup
         shell: pwsh
         run: |

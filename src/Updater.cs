@@ -104,7 +104,8 @@ namespace DofuxyaManager
             {
                 if (progress != null) progress("Téléchargement de la version " + version + "…");
                 string partial = target + ".part";
-                Http.DownloadFile(url, partial, 60000);
+                // Installateur d'environ 70 Mo depuis .NET 10 : 10 minutes laissent le temps aux connexions lentes.
+                Http.DownloadFile(url, partial, 600000);
                 if (Sha256(partial) != hash)
                 {
                     TryDelete(partial);
