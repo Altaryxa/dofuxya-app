@@ -9,17 +9,17 @@ using System.Text;
 namespace DofuxyaManager
 {
     // Essai : compare la reconnaissance de Windows (x1, x2, x3) et PP-OCRv5 sur les memes zones d'image.
-    // « Dofuxya.exe --essai-ocr sortie.txt dossier-des-modeles image.png[@x,y,largeur,hauteur] … »
+    // « Dofuxya.exe --essai-ocr sortie.txt image.png[@x,y,largeur,hauteur] … »
     internal static class OcrBench
     {
         public static void Run(string[] args)
         {
             StringBuilder report = new StringBuilder();
             Stopwatch clock = Stopwatch.StartNew();
-            using (PaddleOcr paddle = new PaddleOcr(args[2]))
+            using (PaddleOcr paddle = PaddleOcr.FromResources())
             {
                 report.AppendLine("PP-OCRv5 chargé en " + clock.ElapsedMilliseconds + " ms ; " + paddle.Info);
-                for (int i = 3; i < args.Length; i++)
+                for (int i = 2; i < args.Length; i++)
                 {
                     string path = args[i];
                     Rectangle area = Rectangle.Empty;
@@ -45,12 +45,16 @@ namespace DofuxyaManager
                                 foreach (string line in lines) report.AppendLine(line);
                             }
                             paddle.Read(image);   // premiere lecture (mise en route) non comptee
-                            clock.Restart();
-                            List<PaddleOcr.Line> found = paddle.Read(image);
-                            report.AppendLine("--- PP-OCRv5 (" + clock.ElapsedMilliseconds + " ms)");
-                            foreach (PaddleOcr.Line line in found)
+                            foreach (int side in new[] { 736, 480, 320 })
                             {
-                                report.AppendLine(string.Format("[{0,4},{1,4}] {2}   ({3:0.00})", line.Box.X, line.Box.Y, line.Text, line.Score));
+                                paddle.MinSide = side;
+                                clock.Restart();
+                                List<PaddleOcr.Line> found = paddle.Read(image);
+                                report.AppendLine("--- PP-OCRv5 " + side + " (" + clock.ElapsedMilliseconds + " ms)");
+                                foreach (PaddleOcr.Line line in found)
+                                {
+                                    report.AppendLine(string.Format("[{0,4},{1,4}] {2}   ({3:0.00})", line.Box.X, line.Box.Y, line.Text, line.Score));
+                                }
                             }
                         }
                     }

@@ -64,9 +64,11 @@ namespace DofuxyaManager
     // texte de Windows, et y cherche niveau et omega, succes debloques et quetes terminees, par leur
     // texte, ou qu'ils soient (les interfaces du jeu se deplacent). N'agit jamais sur le jeu ; l'image
     // n'est pas gardee.
-    // Fiabilite (methodes reprises d'Assistant Forge) : chaque zone utile est lue a trois tailles (x1, x2, x3,
-    // les petits textes se lisent mieux agrandis) et une valeur n'est gardee que si au moins deux lectures la
-    // donnent a l'identique, sans qu'aucune ne dise autre chose. Le reste est ecarte, jamais devine.
+    // Deux moteurs : la reconnaissance de Windows lit la fenetre entiere (rapide) pour reperer les zones utiles ;
+    // PP-OCRv5 (src\PaddleOcr.cs, comme Assistant Forge) lit ces zones, car il lit ce que Windows rate (noms
+    // soulignes du chat, petits chiffres, pastilles) ; une lecture peu sure (score < 0,5) est ecartee, jamais
+    // devinee. Si ses modeles ne se chargent pas, Windows lit aussi les zones, a plusieurs tailles avec vote :
+    // une valeur n'est gardee que si deux lectures au moins la donnent, sans lecture contraire.
     internal static class ScreenReader
     {
         private static readonly string[] Classes =
@@ -183,10 +185,110 @@ namespace DofuxyaManager
             reading.Doubts.AddRange(confirmed.Doubts);
         }
 
-        // Lecture d'une zone deja decoupee (image de la zone seule), a plusieurs tailles, avec vote.
+        // Lecture d'une zone deja decoupee (image de la zone seule) : PP-OCRv5, ou Windows a plusieurs tailles.
         public static void ReadZone(Reading reading, Bitmap zoneImage, string name, string kind)
         {
-            Vote(reading, ReadScaled(zoneImage, name), kind);
+            PaddleOcr engine = Paddle();
+            if (engine != null) ReadPaddle(reading, zoneImage, name, kind, engine);
+            else Vote(reading, ReadScaled(zoneImage, name), kind);
+        }
+
+        // ---------- PP-OCRv5 ----------
+
+        private static PaddleOcr paddle;
+        private static string paddleError;   // pourquoi les modeles n'ont pas pu etre charges (Windows prend le relais)
+        private const double MinScore = 0.5;
+
+        // Moteur des zones, pour le diagnostic.
+        public static string Engine
+        {
+            get
+            {
+                Paddle();
+                return paddle != null ? "PP-OCRv5" : "reconnaissance de Windows (PP-OCRv5 indisponible : " + paddleError + ")";
+            }
+        }
+
+        private static PaddleOcr Paddle()
+        {
+            if (paddle == null && paddleError == null)
+            {
+                try
+                {
+                    paddle = PaddleOcr.FromResources();
+                }
+                catch (Exception ex)
+                {
+                    paddleError = ex.Message;
+                }
+            }
+            return paddle;
+        }
+
+        private static void ReadPaddle(Reading target, Bitmap image, string name, string kind, PaddleOcr engine)
+        {
+            System.Diagnostics.Stopwatch clock = System.Diagnostics.Stopwatch.StartNew();
+            List<PaddleOcr.Line> kept = new List<PaddleOcr.Line>();
+            foreach (PaddleOcr.Line line in engine.Read(image))
+            {
+                if (line.Score >= MinScore) kept.Add(line);
+                else if (line.Text.Length >= 3)
+                    target.Doubts.Add(kind + " : « " + line.Text + " » lecture peu sûre (" + line.Score.ToString("0.00") + ")");
+            }
+
+            // Rangees : morceaux a la meme hauteur, de gauche a droite ; une rangee = une ligne de texte.
+            kept.Sort(delegate(PaddleOcr.Line a, PaddleOcr.Line b) { return CenterY(a).CompareTo(CenterY(b)); });
+            List<List<PaddleOcr.Line>> rows = new List<List<PaddleOcr.Line>>();
+            foreach (PaddleOcr.Line line in kept)
+            {
+                List<PaddleOcr.Line> row = rows.Count > 0 ? rows[rows.Count - 1] : null;
+                if (row != null && Math.Abs(CenterY(line) - CenterY(row[0])) < Math.Min(line.Box.Height, row[0].Box.Height) * 0.5)
+                    row.Add(line);
+                else
+                    rows.Add(new List<PaddleOcr.Line> { line });
+            }
+
+            List<Word> words = new List<Word>();
+            List<string> lines = new List<string>();
+            foreach (List<PaddleOcr.Line> row in rows)
+            {
+                row.Sort(delegate(PaddleOcr.Line a, PaddleOcr.Line b) { return a.Box.X.CompareTo(b.Box.X); });
+                List<string> texts = new List<string>();
+                foreach (PaddleOcr.Line part in row)
+                {
+                    texts.Add(part.Text);
+                    // Un morceau peut contenir plusieurs mots : leur place est estimee d'apres leur rang dans le texte.
+                    double width = (double)part.Box.Width / part.Text.Length;
+                    int index = 0;
+                    foreach (string token in part.Text.Split(' '))
+                    {
+                        if (token.Length > 0)
+                        {
+                            words.Add(new Word { Text = token, Line = lines.Count, X = part.Box.X + index * width,
+                                Y = part.Box.Y, W = token.Length * width, H = part.Box.Height });
+                        }
+                        index += token.Length + 1;
+                    }
+                }
+                lines.Add(string.Format("[{0,4},{1,4}] {2}", row[0].Box.X, row[0].Box.Y, string.Join(" ", texts.ToArray())));
+            }
+
+            Reading read = new Reading();
+            Parse(read, words, lines, image, name);
+            Merge(target, read, read.Level, read.Omega);
+            target.Unlocked.AddRange(read.Unlocked);
+            target.ChatLines.AddRange(read.ChatLines);
+            if (detail != null)
+            {
+                detail.AppendLine("--- " + kind + " " + image.Width + "x" + image.Height + " lue par PP-OCRv5 en "
+                    + clock.ElapsedMilliseconds + " ms");
+                foreach (string line in lines) detail.AppendLine(line);
+            }
+        }
+
+        private static double CenterY(PaddleOcr.Line line)
+        {
+            return line.Box.Y + line.Box.Height / 2.0;
         }
 
         // ---------- Lecture a plusieurs tailles et vote ----------
@@ -410,7 +512,7 @@ namespace DofuxyaManager
             // Barre d'XP (« NIV. 152 ») et fiche Caracteristiques (« OMÉGA 152 | ENUTROF »).
             foreach (Word word in words)
             {
-                if (word.Text == "NIV" || word.Text == "NIV.")
+                if ((word.Text == "NIV" || word.Text == "NIV.") && !ProfessionAbove(words, word))
                 {
                     Add(zones, "xp", new Rectangle((int)word.X - 20, (int)word.Y - 14, 200, (int)word.H + 28), bounds);
                 }
@@ -429,14 +531,14 @@ namespace DofuxyaManager
         }
 
         private static readonly Regex ChatLine =
-            new Regex(@"^\S{0,2}\s*[\[(]?\s*[CI]?\d{1,2}\s*[:.]?\s*\d{2}\s*[\]1l)]\s*(.+)$");
+            new Regex(@"^.{0,5}?[\[(]?\s*[CI]?\d{1,2}\s*[:.]?\s*\d{2}\s*[\]1l)]\]?\s*\|?\s*(.+)$");
 
         // Essai hors jeu : « Dofuxya.exe --essai-lecture sortie.txt image1.png image2.png… ».
         public static void TestFiles(string[] args)
         {
             StringBuilder report = new StringBuilder();
             detail = new StringBuilder();
-            detail.AppendLine("Taille maximale lue par le moteur : " + OcrEngine.MaxImageDimension + " px");
+            detail.AppendLine("Moteur des zones : " + Engine);
             for (int i = 2; i < args.Length; i++)
             {
                 detail.AppendLine("=== " + System.IO.Path.GetFileName(args[i]));
@@ -778,7 +880,7 @@ namespace DofuxyaManager
             {
                 foreach (Word word in words)
                 {
-                    if (word.Text != "NIV" && word.Text != "NIV.") continue;
+                    if ((word.Text != "NIV" && word.Text != "NIV.") || ProfessionAbove(words, word)) continue;
                     int value = NumberRightOf(words, word, 120);
                     if (value > 0 && value <= 200) { reading.Level = value; reading.LevelSource = "xp"; }
                 }
@@ -803,7 +905,7 @@ namespace DofuxyaManager
         private static readonly Regex OwnAchievement = new Regex(
             @"succ\S{0,2}s\s+d\S{0,2}verrouill\S{0,2}\s*:?\s*\[([^\]]+)", RegexOptions.IgnoreCase);
         private static readonly Regex LevelUp = new Regex(
-            @"(\S+)\s+vient\s+de\s+passer\s+(?:au\s+niveau\s+)?(om\S{0,2}ga\s+)?(\d{1,4})", RegexOptions.IgnoreCase);
+            @"(\S+)\s+vient\s+de\s+passer\s+(?:au\s+niveau\s*:?\s*)?(om\S{0,2}ga\s*:?\s*)?(\d{1,4})", RegexOptions.IgnoreCase);
 
         // Quete terminee (format pas encore vu en jeu, a confirmer dans evenements.txt) : une ligne qui
         // parle d'une quete terminee, validee, accomplie ou achevee. Le nom est pris entre crochets,
@@ -876,6 +978,19 @@ namespace DofuxyaManager
             {
                 if (SameRow(other, anchor) && other.X > anchor.X && other.X - anchor.Right < 40
                     && Normalize(other.Text) == "deverrouille") return true;
+            }
+            return false;
+        }
+
+        // « NIV. 200 » d'un metier (fenetre de forgemagie : « JOAILLOMAGE » juste au-dessus), pas du perso.
+        private static bool ProfessionAbove(List<Word> words, Word anchor)
+        {
+            foreach (Word word in words)
+            {
+                if (word.CenterY >= anchor.CenterY || anchor.CenterY - word.CenterY > anchor.H * 2.5) continue;
+                if (Math.Abs(word.X - anchor.X) > anchor.H * 2) continue;
+                string text = word.Text.ToUpperInvariant();
+                if (text == word.Text && (text.EndsWith("MAGE") || text.EndsWith("MAGIE"))) return true;
             }
             return false;
         }

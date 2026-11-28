@@ -18,7 +18,7 @@ namespace DofuxyaManager
         [STAThread]
         private static void Main(string[] args)
         {
-            if (args.Length >= 4 && args[0] == "--essai-ocr")
+            if (args.Length >= 3 && args[0] == "--essai-ocr")
             {
                 OcrBench.Run(args);
                 return;

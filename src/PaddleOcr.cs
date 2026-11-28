@@ -12,9 +12,9 @@ using Microsoft.ML.OnnxRuntime.Tensors;
 
 namespace DofuxyaManager
 {
-    // Reconnaissance de texte PP-OCRv5 (PaddleOCR, modeles ONNX sous licence Apache-2.0, ceux d'Assistant Forge) :
-    // un modele repere les lignes de texte, un second lit chaque ligne. Tout est local. ESSAI : sert seulement a
-    // comparer avec la reconnaissance de Windows (--essai-ocr), pas encore a la lecture d'ecran.
+    // Reconnaissance de texte PP-OCRv5 (PaddleOCR, modeles ONNX sous licence Apache-2.0, voir assets\ocr) : un
+    // modele repere les lignes de texte, un second lit chaque ligne. Tout est local, sur 2 fils de calcul au plus
+    // (le jeu garde la main). Sert a la lecture d'ecran (zones utiles) ; --essai-ocr la compare a Windows.
     internal sealed class PaddleOcr : IDisposable
     {
         public class Line
@@ -29,16 +29,38 @@ namespace DofuxyaManager
         private readonly string[] characters;   // 0 = blanc (CTC), puis le dictionnaire, puis l'espace
 
         // Reglages de RapidOCR (valeurs par defaut de PaddleOCR pour la detection DB).
-        private const int MinSide = 736, MaxSide = 2000;
+        private const int MaxSide = 2000;
+        // Agrandissement avant detection : petit cote porte a au moins MinSide points (736 dans RapidOCR).
+        public int MinSide = 480;
         private const float BinaryThreshold = 0.3f, BoxThreshold = 0.5f, Unclip = 1.6f;
         private const int RecHeight = 48;
 
-        public PaddleOcr(string folder)
+        // Modeles ranges dans l'exe (ressources ocr.det.onnx et ocr.rec.onnx).
+        public static PaddleOcr FromResources()
+        {
+            return new PaddleOcr(Resource("ocr.det.onnx"), Resource("ocr.rec.onnx"));
+        }
+
+        private static byte[] Resource(string name)
+        {
+            using (Stream stream = typeof(PaddleOcr).Assembly.GetManifestResourceStream(name))
+            {
+                if (stream == null) throw new FileNotFoundException("modèle absent de l'outil : " + name);
+                using (MemoryStream memory = new MemoryStream())
+                {
+                    stream.CopyTo(memory);
+                    return memory.ToArray();
+                }
+            }
+        }
+
+        private PaddleOcr(byte[] detModel, byte[] recModel)
         {
             SessionOptions options = new SessionOptions();
-            options.IntraOpNumThreads = Math.Max(1, Environment.ProcessorCount / 2);
-            det = new InferenceSession(Path.Combine(folder, "ch_PP-OCRv5_det_mobile.onnx"), options);
-            rec = new InferenceSession(Path.Combine(folder, "latin_PP-OCRv5_rec_mobile.onnx"), options);
+            options.IntraOpNumThreads = Math.Min(2, Environment.ProcessorCount);
+            options.InterOpNumThreads = 1;
+            det = new InferenceSession(detModel, options);
+            rec = new InferenceSession(recModel, options);
             // Le dictionnaire est range dans le modele (cle « character », un caractere par ligne).
             string dictionary;
             if (!rec.ModelMetadata.CustomMetadataMap.TryGetValue("character", out dictionary))
@@ -71,7 +93,9 @@ namespace DofuxyaManager
                 {
                     double score;
                     string text = Recognize(crop, out score);
-                    if (text.Trim().Length > 0) lines.Add(new Line { Text = text.Trim(), Score = score, Box = box });
+                    // Apostrophes typographiques du jeu ramenees a l'apostrophe simple.
+                    text = text.Replace('’', '\'').Replace('‘', '\'').Trim();
+                    if (text.Length > 0) lines.Add(new Line { Text = text, Score = score, Box = box });
                 }
             }
             // Ordre de lecture : de haut en bas, puis de gauche a droite sur une meme rangee.

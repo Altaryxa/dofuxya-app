@@ -33,5 +33,11 @@ if errorlevel 1 (
   exit /b 1
 )
 copy /y obj\publication\Dofuxya.exe Dofuxya.exe >nul
+if errorlevel 1 (
+  echo.
+  echo Dofuxya.exe est ouvert : ferme l'outil puis relance build.bat. Version compilee : obj\publication\Dofuxya.exe
+  if not defined CI pause
+  exit /b 1
+)
 echo OK : Dofuxya.exe est pret dans ce dossier.
 if not defined CI pause

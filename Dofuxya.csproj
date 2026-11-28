@@ -37,7 +37,10 @@
   </ItemGroup>
 
   <ItemGroup>
-    <!-- Essai PP-OCRv5 (src\PaddleOcr.cs) : moteur ONNX Runtime de Microsoft, licence MIT. -->
+    <!-- Reconnaissance de texte PP-OCRv5 (src\PaddleOcr.cs, modeles dans assets\ocr, Apache-2.0)
+         executee par ONNX Runtime (Microsoft, licence MIT). -->
+    <EmbeddedResource Include="assets\ocr\ch_PP-OCRv5_det_mobile.onnx" LogicalName="ocr.det.onnx" />
+    <EmbeddedResource Include="assets\ocr\latin_PP-OCRv5_rec_mobile.onnx" LogicalName="ocr.rec.onnx" />
     <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.22.0" />
   </ItemGroup>
 

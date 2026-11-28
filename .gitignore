@@ -10,5 +10,3 @@ publication/
 bin/
 obj/
 
-# Modeles de reconnaissance de texte (essai)
-ocr-modeles/
