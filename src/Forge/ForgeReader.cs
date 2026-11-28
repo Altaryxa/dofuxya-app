@@ -1,0 +1,437 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.Globalization;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.RegularExpressions;
+
+namespace DofuxyaManager.Forge
+{
+    // Une ligne du tableau de l'atelier : « 21 | 35 | 23 Vitalité | -3 | cases de runes ».
+    internal sealed class ForgeLine
+    {
+        public ForgeCatalog.Effect Effect;   // null si le libelle n'est pas reconnu
+        public string Label = "";
+        public int Value, Min, Max;
+        public bool Percent;
+        public int? Modif;                   // pastille « -3 » / « +1 » de la derniere passe
+        public Rectangle Row;                // rangee entiere (coordonnees de la fenetre)
+        // Cases des runes de la ligne, de la plus petite a la plus grosse (simple, Pa, Ra) : coordonnees de la fenetre.
+        public Rectangle[] Cells = new Rectangle[0];
+
+        public override string ToString()
+        {
+            return Min + "-" + Max + " " + Value + (Percent ? "%" : "") + " " + Label
+                + (Modif.HasValue ? " (" + (Modif.Value > 0 ? "+" : "") + Modif.Value + ")" : "")
+                + (Effect == null ? " [libellé inconnu]" : " #" + Effect.Id);
+        }
+    }
+
+    // Une rangee de l'historique (a gauche du tableau). La plus recente est en bas.
+    internal sealed class HistoryRow
+    {
+        public string Text = "";
+        public bool Icon;            // une icone de rune en tete : debut d'une passe
+        public double IconShare;     // part de points d'icone dans la colonne des icones (diagnostic)
+        public char Color = ' ';     // 'v' vert (succes critique), 'b' blanc (succes neutre), 'r' rouge (echec)
+        public int Y;
+        public ForgeCatalog.Effect Effect;
+        public int Amount;           // valeur signee (-3, 1…) ; 0 pour une rangee de reliquat
+        public int Reliquat;         // +1 « + reliquat », -1 « - reliquat », 0 sinon
+
+        public override string ToString()
+        {
+            return (Icon ? "◆ " : "  ") + "[" + Color + "] " + Text + "   (" + IconShare.ToString("0.00") + ")";
+        }
+    }
+
+    // Ce que l'atelier affiche a un instant donne.
+    internal sealed class ForgePanel
+    {
+        public string Profession = "";       // « JOAILLOMAGE »
+        public string ItemName = "";         // au-dessus de l'historique, une fois une rune passee
+        public double? Reliquat;
+        public readonly List<ForgeLine> Lines = new List<ForgeLine>();
+        public readonly List<HistoryRow> History = new List<HistoryRow>();
+        public bool EmptyHistory;            // « Il n'y a pas d'historique actuellement. »
+        public Rectangle Table;              // zone du tableau (fenetre)
+        public readonly List<string> Warnings = new List<string>();
+    }
+
+    // Lecture de l'atelier de forgemagie dans une capture de la fenetre du jeu (observation seule). La reconnaissance
+    // de Windows trouve les reperes (« Min Max », « Effets / Carac. », « Modif. », « Pa Ra », « reliquat ») ; PP-OCRv5
+    // lit le tableau et l'historique. Une ligne ambigue n'est jamais devinee : elle est ecartee et signalee.
+    internal static class ForgeReader
+    {
+        private sealed class Anchor
+        {
+            public string Text;
+            public RectangleF Box;
+            public float CenterX { get { return Box.X + Box.Width / 2; } }
+            public float CenterY { get { return Box.Y + Box.Height / 2; } }
+        }
+
+        // null si aucun atelier n'est visible.
+        public static ForgePanel Read(Bitmap window)
+        {
+            List<Anchor> words = new List<Anchor>();
+            foreach (KeyValuePair<string, RectangleF> w in ScreenReader.WindowsWords(window))
+                words.Add(new Anchor { Text = w.Key, Box = w.Value });
+
+            Anchor min = words.Find(delegate(Anchor a) { return a.Text == "Min"; });
+            if (min == null) return null;
+            Anchor max = SameRow(words, min, "Max");
+            Anchor modif = SameRow(words, min, "Modif.") ?? SameRow(words, min, "Modif");
+            Anchor ra = SameRow(words, min, "Ra");
+            Anchor pa = SameRow(words, min, "Pa") ?? SameRow(words, min, "pa");
+            Anchor effets = SameRow(words, min, "Effets");
+            if (max == null || ra == null || effets == null) return null;
+
+            ForgePanel panel = new ForgePanel();
+            float h = min.Box.Height, u = ra.CenterX - min.CenterX;
+            float step = pa != null ? ra.CenterX - pa.CenterX : u * 0.09f;
+            float paX = pa != null ? pa.CenterX : ra.CenterX - step;
+
+            Anchor job = words.Find(delegate(Anchor a) { return a.Text.Length > 5 && a.Text == a.Text.ToUpperInvariant()
+                && (a.Text.EndsWith("MAGE") || a.Text.EndsWith("MAGIE")) && Math.Abs(a.Box.X - min.Box.X + u * 0.42f) < u * 0.2f; });
+            if (job != null) panel.Profession = job.Text;
+            Anchor clear = words.Find(delegate(Anchor a) { return a.Text == "VIDER"; });
+
+            // Tableau : sous l'en-tete, de « Min » a la colonne Ra.
+            int top = (int)(min.Box.Bottom + h * 0.4f);
+            int bottom = clear != null ? (int)clear.Box.Y : (int)Math.Min(window.Height, top + u * 1.3f);
+            Rectangle table = Clip(Rectangle.FromLTRB((int)(min.Box.X - u * 0.06f), top, (int)(ra.Box.Right + step * 0.9f), bottom), window);
+            panel.Table = table;
+            ReadTable(window, table, panel, min, max, effets, modif, paX, step, h);
+
+            // Historique : a gauche du tableau, du nom de l'objet a « VIDER L'HISTORIQUE ».
+            Rectangle history = Clip(Rectangle.FromLTRB((int)(min.Box.X - u * 0.6f), (int)(min.Box.Y - h * 1.6f),
+                (int)(min.Box.X - u * 0.065f), clear != null ? (int)(clear.Box.Y - h * 0.3f) : bottom), window);
+            ReadHistory(window, history, panel);
+
+            // Reliquat : « reliquat : 2,6 » au-dessus du tableau.
+            panel.Reliquat = ReadReliquat(window, words);
+            if (panel.Reliquat == null) panel.Warnings.Add("reliquat non lu");
+            return panel;
+        }
+
+        private static Anchor SameRow(List<Anchor> words, Anchor anchor, string text)
+        {
+            return words.Find(delegate(Anchor a)
+            {
+                return a.Text == text && Math.Abs(a.CenterY - anchor.CenterY) < anchor.Box.Height * 0.7f && a.Box.X > anchor.Box.X;
+            });
+        }
+
+        private static Rectangle Clip(Rectangle r, Bitmap image)
+        {
+            r.Intersect(new Rectangle(0, 0, image.Width, image.Height));
+            return r;
+        }
+
+        // ---------- Tableau ----------
+
+        private static readonly Regex ValueLabel = new Regex(@"(-?\d{1,5})\s*(%?)\s*([A-Za-zÀ-ÿ][A-Za-zÀ-ÿ' ]{1,40})$");
+        private static readonly Regex ZeroLabel = new Regex(@"^\S?\s*[oO]\s*(%?)\s*([A-Za-zÀ-ÿ][A-Za-zÀ-ÿ' ]{2,40})$");
+        private static readonly Regex Number = new Regex(@"^-?\d{1,5}$");
+        private static readonly Regex Signed = new Regex(@"^[+-]\d{1,4}$");
+
+        private static void ReadTable(Bitmap window, Rectangle table, ForgePanel panel, Anchor min, Anchor max,
+            Anchor effets, Anchor modif, float paX, float step, float h)
+        {
+            PaddleOcr engine = ScreenReader.PaddleEngine();
+            if (engine == null || table.Width < 50 || table.Height < 20)
+            {
+                panel.Warnings.Add("tableau illisible (PP-OCRv5 indisponible ou zone vide)");
+                return;
+            }
+            List<PaddleOcr.Line> found;
+            using (Bitmap crop = window.Clone(table, PixelFormat.Format24bppRgb)) found = engine.Read(crop, 736);
+
+            // Rangees : morceaux a la meme hauteur.
+            found.Sort(delegate(PaddleOcr.Line a, PaddleOcr.Line b) { return Cy(a).CompareTo(Cy(b)); });
+            List<List<PaddleOcr.Line>> rows = new List<List<PaddleOcr.Line>>();
+            foreach (PaddleOcr.Line line in found)
+            {
+                if (line.Score < 0.5) continue;
+                List<PaddleOcr.Line> row = rows.Count > 0 ? rows[rows.Count - 1] : null;
+                if (row != null && Math.Abs(Cy(line) - Cy(row[0])) < h * 1.2f) row.Add(line);
+                else rows.Add(new List<PaddleOcr.Line> { line });
+            }
+
+            ForgeCatalog catalog = ForgeCatalog.Instance;
+            foreach (List<PaddleOcr.Line> row in rows)
+            {
+                ForgeLine line = new ForgeLine();
+                bool hasMin = false, hasMax = false, hasValue = false;
+                int y0 = int.MaxValue, y1 = 0;
+                foreach (PaddleOcr.Line part in row)
+                {
+                    float x = table.X + part.Box.X + part.Box.Width / 2f;   // centre, coordonnees de la fenetre
+                    string text = part.Text.Trim();
+                    y0 = Math.Min(y0, table.Y + part.Box.Y);
+                    y1 = Math.Max(y1, table.Y + part.Box.Bottom);
+                    if (Number.IsMatch(text) && Math.Abs(x - min.CenterX) < step * 0.8f) { line.Min = Int(text); hasMin = true; }
+                    else if (Number.IsMatch(text) && Math.Abs(x - max.CenterX) < step * 0.8f) { line.Max = Int(text); hasMax = true; }
+                    else if (modif != null && Signed.IsMatch(text) && Math.Abs(x - modif.CenterX) < step * 1.2f) line.Modif = Int(text);
+                    else if (!hasValue && table.X + part.Box.X < (modif != null ? modif.Box.X : paX - step * 2))
+                    {
+                        Match m = ValueLabel.Match(text);
+                        Match zero = ZeroLabel.Match(text);
+                        if (m.Success && table.X + part.Box.Right > effets.Box.X)
+                        {
+                            line.Value = Int(m.Groups[1].Value);
+                            line.Percent = m.Groups[2].Value == "%";
+                            line.Label = m.Groups[3].Value.Trim();
+                            hasValue = true;
+                        }
+                        else if (zero.Success && table.X + part.Box.Right > effets.Box.X)
+                        {
+                            // « 0 Prospection » lu « o Prospection » : seul cas ou la valeur n'est pas un chiffre.
+                            line.Value = 0;
+                            line.Percent = zero.Groups[1].Value == "%";
+                            line.Label = zero.Groups[2].Value.Trim();
+                            hasValue = true;
+                            panel.Warnings.Add("ligne « " + line.Label + " » : valeur 0 lue « o »");
+                        }
+                    }
+                }
+                if (!hasValue)
+                {
+                    // Rangee sans libelle (bruit, icones) : notee pour l'essai seulement.
+                    List<string> texts = row.ConvertAll(delegate(PaddleOcr.Line p) { return p.Text; });
+                    if (texts.Exists(delegate(string t) { return t.Length > 3; }))
+                        panel.Warnings.Add("rangée ignorée : " + string.Join(" | ", texts.ToArray()));
+                    continue;
+                }
+                if (!hasMin || !hasMax)
+                {
+                    panel.Warnings.Add("ligne « " + line.Label + " » : min ou max non lu");
+                    continue;
+                }
+                line.Effect = catalog.FindEffect(line.Label, line.Percent);
+                if (line.Effect == null) panel.Warnings.Add("libellé inconnu : « " + line.Label + " »");
+                int cy = (y0 + y1) / 2;
+                line.Row = Rectangle.FromLTRB(table.X, cy - (int)(h * 1.4f), table.Right, cy + (int)(h * 1.4f));
+                int size = (int)(step * 0.92f);
+                line.Cells = new[]
+                {
+                    Cell(paX - step, cy, size), Cell(paX, cy, size), Cell(paX + step, cy, size),
+                };
+                panel.Lines.Add(line);
+            }
+        }
+
+        private static Rectangle Cell(float centerX, int centerY, int size)
+        {
+            return new Rectangle((int)(centerX - size / 2f), centerY - size / 2, size, size);
+        }
+
+        private static float Cy(PaddleOcr.Line line)
+        {
+            return line.Box.Y + line.Box.Height / 2f;
+        }
+
+        private static int Int(string text)
+        {
+            return int.Parse(text.Replace("+", ""), CultureInfo.InvariantCulture);
+        }
+
+        // ---------- Historique ----------
+
+        private static readonly Regex HistoryEffect = new Regex(@"^[^\d+-]{0,3}([+-]?\s*\d{1,4})\s*(%?)\s*([A-Za-zÀ-ÿ][A-Za-zÀ-ÿ' ]{1,40})$");
+        private static readonly Regex HistoryReliquat = new Regex(@"^[^+-]{0,3}([+-])\s*reliquat", RegexOptions.IgnoreCase);
+
+        private static void ReadHistory(Bitmap window, Rectangle area, ForgePanel panel)
+        {
+            PaddleOcr engine = ScreenReader.PaddleEngine();
+            if (engine == null || area.Width < 40 || area.Height < 20) return;
+            List<PaddleOcr.Line> found;
+            byte[] pixels;
+            int stride;
+            using (Bitmap crop = window.Clone(area, PixelFormat.Format24bppRgb))
+            {
+                found = engine.Read(crop, 480);
+                pixels = Pixels(crop, out stride);
+            }
+            found.Sort(delegate(PaddleOcr.Line a, PaddleOcr.Line b) { return Cy(a).CompareTo(Cy(b)); });
+            ForgeCatalog catalog = ForgeCatalog.Instance;
+            foreach (PaddleOcr.Line line in found)
+            {
+                if (line.Score < 0.5) continue;
+                string text = line.Text.Trim();
+                if (text.IndexOf("historique", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    if (text.IndexOf("pas d'historique", StringComparison.OrdinalIgnoreCase) >= 0) panel.EmptyHistory = true;
+                    continue;
+                }
+                HistoryRow row = new HistoryRow { Text = text, Y = area.Y + (int)Cy(line) };
+                Match reliquat = HistoryReliquat.Match(text);
+                Match effect = HistoryEffect.Match(text);
+                if (reliquat.Success)
+                {
+                    row.Reliquat = reliquat.Groups[1].Value == "+" ? 1 : -1;
+                }
+                else if (effect.Success)
+                {
+                    row.Amount = Int(effect.Groups[1].Value.Replace(" ", ""));
+                    row.Effect = catalog.FindEffect(effect.Groups[3].Value.Trim(), effect.Groups[2].Value == "%");
+                }
+                else
+                {
+                    // Nom de l'objet (capitales, en haut) ou bruit.
+                    if (panel.History.Count == 0 && text == text.ToUpperInvariant() && text.Length > 3)
+                        panel.ItemName = (panel.ItemName + " " + text).Trim();
+                    continue;
+                }
+                row.Color = TextColor(pixels, stride, line.Box);
+                row.IconShare = IconShare(pixels, stride, line.Box, area.Width);
+                panel.History.Add(row);
+            }
+            // Seuil propre a chaque capture (le fond de l'historique peut etre plus ou moins clair) : au milieu du plus
+            // grand ecart entre deux parts voisines, la plus haute d'au moins 0,3 (rangees avec / sans icone).
+            List<double> shares = panel.History.ConvertAll(delegate(HistoryRow r) { return r.IconShare; });
+            shares.Sort();
+            double threshold = 0.3, gap = 0;
+            for (int i = 1; i < shares.Count; i++)
+            {
+                if (shares[i] < 0.3 || shares[i] - shares[i - 1] <= gap) continue;
+                gap = shares[i] - shares[i - 1];
+                threshold = (shares[i] + shares[i - 1]) / 2;
+            }
+            foreach (HistoryRow row in panel.History) row.Icon = row.IconShare >= threshold;
+        }
+
+        // Couleur dominante du texte d'une rangee : vert, rouge ou blanc (gris clair).
+        private static char TextColor(byte[] bgr, int stride, Rectangle box)
+        {
+            int green = 0, red = 0, white = 0;
+            int height = bgr.Length / stride;
+            for (int y = Math.Max(0, box.Y); y < Math.Min(height, box.Bottom); y++)
+            {
+                for (int x = Math.Max(0, box.X); x < Math.Min(stride / 3, box.Right); x++)
+                {
+                    int i = y * stride + x * 3;
+                    int b = bgr[i], g = bgr[i + 1], r = bgr[i + 2];
+                    if (g > 150 && g - r > 40 && g - b > 60) green++;
+                    else if (r > 170 && r - g > 70 && r - b > 70) red++;
+                    else if (r > 185 && g > 185 && b > 185) white++;
+                }
+            }
+            if (green > red && green > white / 2) return 'v';
+            if (red > green && red > white / 2) return 'r';
+            return white > 0 ? 'b' : ' ';
+        }
+
+        // Icone de rune en tete de rangee : points clairs ou vifs dans la colonne des icones (de 3 a 20 % de la
+        // largeur de l'historique, fond sombre, jamais de texte ; les symboles d'effet sont plus a droite).
+        private static double IconShare(byte[] bgr, int stride, Rectangle box, int width)
+        {
+            int height = bgr.Length / stride;
+            int vivid = 0, total = 0;
+            int x0 = (int)(width * 0.03), x1 = (int)(width * 0.20);
+            // Bande etroite au centre de la rangee : les boites lues debordent sur l'icone des rangees voisines.
+            int cy = box.Y + box.Height / 2, half = Math.Max(2, box.Height / 5);
+            for (int y = Math.Max(0, cy - half); y < Math.Min(height, cy + half); y++)
+            {
+                for (int x = x0; x < x1; x++)
+                {
+                    int i = y * stride + x * 3;
+                    int b = bgr[i], g = bgr[i + 1], r = bgr[i + 2];
+                    int hi = Math.Max(r, Math.Max(g, b)), lo = Math.Min(r, Math.Min(g, b));
+                    total++;
+                    if (hi > 125 || (hi > 90 && hi - lo > 60)) vivid++;
+                }
+            }
+            return total > 0 ? (double)vivid / total : 0;
+        }
+
+        // ---------- Reliquat ----------
+
+        private static readonly Regex ReliquatValue = new Regex(@"^\d{1,4}(?:[.,]\d{1,2})?$");
+
+        private static double? ReadReliquat(Bitmap window, List<Anchor> words)
+        {
+            Anchor word = words.Find(delegate(Anchor a) { return a.Text.StartsWith("reliquat", StringComparison.OrdinalIgnoreCase)
+                && a.Box.Y < words.Find(delegate(Anchor m) { return m.Text == "Min"; }).Box.Y; });
+            if (word == null) return null;
+            // Windows lit souvent « reliquat : 2,6 » ; PP-OCRv5 relit la petite zone en cas de doute.
+            Anchor number = words.Find(delegate(Anchor a)
+            {
+                return ReliquatValue.IsMatch(a.Text) && Math.Abs(a.CenterY - word.CenterY) < word.Box.Height * 0.7f
+                    && a.Box.X > word.Box.Right && a.Box.X - word.Box.Right < word.Box.Height * 4;
+            });
+            string windowsText = number != null ? number.Text : null;
+            string paddleText = null;
+            PaddleOcr engine = ScreenReader.PaddleEngine();
+            if (engine != null)
+            {
+                Rectangle zone = Clip(Rectangle.FromLTRB((int)word.Box.Right, (int)(word.Box.Y - word.Box.Height * 0.6f),
+                    (int)(word.Box.Right + word.Box.Height * 5), (int)(word.Box.Bottom + word.Box.Height * 0.6f)), window);
+                if (zone.Width > 8 && zone.Height > 8)
+                {
+                    using (Bitmap crop = window.Clone(zone, PixelFormat.Format24bppRgb))
+                    {
+                        foreach (PaddleOcr.Line line in engine.Read(crop, 320))
+                        {
+                            string t = line.Text.Trim(' ', ':', '.');
+                            if (ReliquatValue.IsMatch(t) && line.Score >= 0.8) paddleText = t;
+                        }
+                    }
+                }
+            }
+            // Les deux lectures doivent concorder quand elles existent toutes les deux (on ne devine pas).
+            string chosen = windowsText ?? paddleText;
+            if (windowsText != null && paddleText != null && windowsText != paddleText) return null;
+            if (chosen == null) return null;
+            return double.Parse(chosen.Replace(',', '.'), CultureInfo.InvariantCulture);
+        }
+
+        private static byte[] Pixels(Bitmap image, out int stride)
+        {
+            BitmapData data = image.LockBits(new Rectangle(0, 0, image.Width, image.Height), ImageLockMode.ReadOnly,
+                PixelFormat.Format24bppRgb);
+            stride = data.Stride;
+            byte[] bytes = new byte[data.Stride * image.Height];
+            Marshal.Copy(data.Scan0, bytes, 0, bytes.Length);
+            image.UnlockBits(data);
+            return bytes;
+        }
+
+        // Essai hors jeu : « Dofuxya.exe --essai-forge sortie.txt capture1.png … ».
+        public static void TestFiles(string[] args)
+        {
+            StringBuilder report = new StringBuilder();
+            report.AppendLine("Catalogue : " + ForgeCatalog.Instance.Source);
+            for (int i = 2; i < args.Length; i++)
+            {
+                report.AppendLine();
+                report.AppendLine("=== " + System.IO.Path.GetFileName(args[i]));
+                System.Diagnostics.Stopwatch clock = System.Diagnostics.Stopwatch.StartNew();
+                using (Bitmap source = new Bitmap(args[i]))
+                using (Bitmap image = source.Clone(new Rectangle(0, 0, source.Width, source.Height), PixelFormat.Format32bppArgb))
+                {
+                    ForgePanel panel = Read(image);
+                    if (panel == null) { report.AppendLine("pas d'atelier"); continue; }
+                    report.AppendLine("lu en " + clock.ElapsedMilliseconds + " ms · " + panel.Profession + " · reliquat "
+                        + (panel.Reliquat.HasValue ? panel.Reliquat.Value.ToString(CultureInfo.InvariantCulture) : "?")
+                        + (panel.ItemName.Length > 0 ? " · objet « " + panel.ItemName + " »" : ""));
+                    List<int[]> signature = new List<int[]>();
+                    foreach (ForgeLine line in panel.Lines)
+                    {
+                        report.AppendLine("  " + line + "   cases x " + line.Cells[0].X + "/" + line.Cells[1].X + "/" + line.Cells[2].X + " y " + line.Cells[1].Y);
+                        if (line.Effect != null) signature.Add(new[] { line.Effect.Id, line.Min, line.Max });
+                    }
+                    List<ForgeCatalog.Item> items = ForgeCatalog.Instance.Match(signature);
+                    report.AppendLine("  objet reconnu : " + (items.Count == 0 ? "aucun" : string.Join(", ", items.ConvertAll(delegate(ForgeCatalog.Item it) { return it.Name + " (niv. " + it.Level + ")"; }).ToArray())));
+                    if (panel.EmptyHistory) report.AppendLine("  historique vide");
+                    foreach (HistoryRow row in panel.History) report.AppendLine("  " + row);
+                    foreach (string warning in panel.Warnings) report.AppendLine("  ! " + warning);
+                }
+            }
+            System.IO.File.WriteAllText(args[1], report.ToString(), Encoding.UTF8);
+        }
+    }
+}

@@ -101,6 +101,7 @@ namespace DofuxyaManager.Forge
             }
             Runes = file.Runes;
             Items = file.Items;
+            foreach (Rune rune in Runes) forgeable.Add(rune.Effect);
         }
 
         // Forme comparable d'un libelle : minuscules, sans accents ni ponctuation, « % » devant s'il est en %.
@@ -115,29 +116,60 @@ namespace DofuxyaManager.Forge
             return key.ToString();
         }
 
-        // Effet (bonus, pas malus) dont le libelle lu est celui-ci, ou null s'il est inconnu ou ambigu.
-        // « Dommages » et « Dommage » sont le meme effet : le pluriel final est ignore en second essai.
+        // Effet forgeable (bonus qui a des runes) dont le libelle lu est celui-ci, ou null s'il est inconnu ou
+        // ambigu. « Dommages » et « Dommage » sont le meme effet (pluriel final ignore en second essai) ; une
+        // lettre mal lue (« Infelligence ») est toleree si un seul effet est a une lettre d'ecart.
         public Effect FindEffect(string label, bool percent)
         {
             string key = LabelKey(label, percent);
             Effect found = Single(key);
             if (found == null && key.EndsWith("s")) found = Single(key.Substring(0, key.Length - 1));
-            return found;
+            if (found != null || key.Length < 6) return found;
+            Effect near = null;
+            foreach (KeyValuePair<string, List<Effect>> entry in byLabel)
+            {
+                if (Math.Abs(entry.Key.Length - key.Length) > 1 || Distance(entry.Key, key) > 1) continue;
+                Effect candidate = Single(entry.Key);
+                if (candidate == null) continue;
+                if (near != null && near != candidate) return null;
+                near = candidate;
+            }
+            return near;
         }
 
         private Effect Single(string key)
         {
             List<Effect> list;
             if (!byLabel.TryGetValue(key, out list)) return null;
-            Effect bonus = null;
+            Effect found = null;
             foreach (Effect effect in list)
             {
-                if (effect.Malus) continue;
-                if (bonus != null && bonus.Weight != effect.Weight) return null;   // deux effets differents : ambigu
-                if (bonus == null || effect.Weight > 0) bonus = effect;
+                if (effect.Malus || !forgeable.Contains(effect.Id)) continue;
+                if (found != null) return null;   // deux effets forgeables du meme nom : ambigu
+                found = effect;
             }
-            return bonus;
+            return found;
         }
+
+        private static int Distance(string a, string b)
+        {
+            int[] previous = new int[b.Length + 1], current = new int[b.Length + 1];
+            for (int j = 0; j <= b.Length; j++) previous[j] = j;
+            for (int i = 1; i <= a.Length; i++)
+            {
+                current[0] = i;
+                for (int j = 1; j <= b.Length; j++)
+                {
+                    int cost = a[i - 1] == b[j - 1] ? 0 : 1;
+                    current[j] = Math.Min(Math.Min(current[j - 1] + 1, previous[j] + 1), previous[j - 1] + cost);
+                }
+                int[] swap = previous; previous = current; current = swap;
+            }
+            return previous[b.Length];
+        }
+
+        // Effets qui ont au moins une rune de forgemagie.
+        private readonly HashSet<int> forgeable = new HashSet<int>();
 
         // Runes d'un effet, de la plus petite a la plus grosse (Rune Vi +5, Pa Vi +15, Ra Vi +50).
         public List<Rune> RunesFor(int effect)

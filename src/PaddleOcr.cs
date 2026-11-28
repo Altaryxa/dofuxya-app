@@ -86,8 +86,14 @@ namespace DofuxyaManager
 
         public List<Line> Read(Bitmap image)
         {
+            return Read(image, MinSide);
+        }
+
+        // minSide : agrandissement avant detection (736 pour un tableau de petits chiffres, 480 pour le chat).
+        public List<Line> Read(Bitmap image, int minSide)
+        {
             List<Line> lines = new List<Line>();
-            foreach (Rectangle box in Detect(image))
+            foreach (Rectangle box in Detect(image, minSide))
             {
                 using (Bitmap crop = image.Clone(box, PixelFormat.Format24bppRgb))
                 {
@@ -110,11 +116,11 @@ namespace DofuxyaManager
 
         // ---------- Detection (DB) ----------
 
-        private List<Rectangle> Detect(Bitmap image)
+        private List<Rectangle> Detect(Bitmap image, int minSide)
         {
             double scale = 1;
             int shortSide = Math.Min(image.Width, image.Height), longSide = Math.Max(image.Width, image.Height);
-            if (shortSide < MinSide) scale = (double)MinSide / shortSide;
+            if (shortSide < minSide) scale = (double)minSide / shortSide;
             if (longSide * scale > MaxSide) scale = (double)MaxSide / longSide;
             int w = Math.Max(32, (int)Math.Round(image.Width * scale / 32) * 32);
             int h = Math.Max(32, (int)Math.Round(image.Height * scale / 32) * 32);

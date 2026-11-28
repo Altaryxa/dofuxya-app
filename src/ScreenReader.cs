@@ -330,6 +330,26 @@ namespace DofuxyaManager
             return reads;
         }
 
+        // Mots lus par la reconnaissance de Windows sur une image entiere (reperes de l'atelier de forgemagie).
+        public static List<KeyValuePair<string, RectangleF>> WindowsWords(Bitmap image)
+        {
+            List<Word> words;
+            List<string> lines;
+            Recognize(image, out words, out lines, 1);
+            List<KeyValuePair<string, RectangleF>> result = new List<KeyValuePair<string, RectangleF>>();
+            foreach (Word word in words)
+            {
+                result.Add(new KeyValuePair<string, RectangleF>(word.Text, new RectangleF((float)word.X, (float)word.Y, (float)word.W, (float)word.H)));
+            }
+            return result;
+        }
+
+        // PP-OCRv5, s'il est disponible (null sinon).
+        public static PaddleOcr PaddleEngine()
+        {
+            return Paddle();
+        }
+
         // Lignes lues par la reconnaissance de Windows a une taille donnee (essai --essai-ocr).
         public static List<string> RawLines(Bitmap image, double scale)
         {
