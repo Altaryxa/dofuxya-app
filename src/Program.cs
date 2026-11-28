@@ -28,6 +28,11 @@ namespace DofuxyaManager
                 Forge.ForgeReader.TestAdvice(args);
                 return;
             }
+            if (args.Length >= 3 && args[0] == "--essai-icones")
+            {
+                Forge.RuneIcons.Test(args);
+                return;
+            }
             if (args.Length >= 3 && args[0] == "--essai-forge")
             {
                 Forge.ForgeReader.TestFiles(args);

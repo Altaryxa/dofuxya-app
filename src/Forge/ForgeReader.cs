@@ -467,7 +467,7 @@ namespace DofuxyaManager.Forge
         {
             int height = bgr.Length / stride;
             int vivid = 0, total = 0;
-            int x0 = (int)(width * 0.03), x1 = (int)(width * 0.20);
+            int x0 = (int)(width * 0.115), x1 = (int)(width * 0.235);
             // Bande etroite au centre de la rangee : les boites lues debordent sur l'icone des rangees voisines.
             int cy = box.Y + box.Height / 2, half = Math.Max(2, box.Height / 5);
             for (int y = Math.Max(0, cy - half); y < Math.Min(height, cy + half); y++)

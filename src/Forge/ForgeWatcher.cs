@@ -116,7 +116,7 @@ namespace DofuxyaManager.Forge
                     ForgePanel panel = ForgeReader.Read(image, layout);
                     if (panel.Lines.Count == 0) { layout = null; Hide(hWnd); return 150; }
                     previous = processed = Signature(image, layout);
-                    Process(hWnd, panel, true);
+                    Process(hWnd, panel, true, image);
                     lastFull = DateTime.UtcNow;
                 }
                 return 120;
@@ -164,11 +164,11 @@ namespace DofuxyaManager.Forge
                     }
                     layout = found;
                     lastFull = DateTime.UtcNow;
-                    Process(hWnd, full, true);
+                    Process(hWnd, full, true, image);
                 }
                 else
                 {
-                    Process(hWnd, fast, false);
+                    Process(hWnd, fast, false, image);
                 }
                 misses = 0;
                 processed = previous = Signature(image, layout);
@@ -184,7 +184,7 @@ namespace DofuxyaManager.Forge
             Raise(new ForgeState { Window = hWnd, Visible = false, Session = Session });
         }
 
-        private void Process(IntPtr hWnd, ForgePanel panel, bool full)
+        private void Process(IntPtr hWnd, ForgePanel panel, bool full, Bitmap image)
         {
             Visible = true;
             ForgeCatalog.Item item = full || Session == null ? Recognize(panel) : Session.Item;
@@ -195,7 +195,20 @@ namespace DofuxyaManager.Forge
                 Journal("--- " + Session.ItemLabel);
             }
             if (full && panel.ItemName.Length == 0 && Session.Panel != null) panel.ItemName = Session.Panel.ItemName;
-            ForgePass pass = Session.Commit(panel);
+            // Sur un echec, la rune est reconnue a son icone (la plus basse de l'historique : la passe qui vient d'avoir lieu),
+            // parmi les runes des lignes de l'objet et des exos.
+            ForgeReader.Layout shape = layout;
+            Func<ForgeCatalog.Rune> identify = image == null || shape == null ? (Func<ForgeCatalog.Rune>)null : delegate
+            {
+                HashSet<int> allowed = RuneIcons.AllowedFor(panel);
+                foreach (ForgeAdvisor.ExoChoice exo in ForgeAdvisor.ExoChoices)
+                    foreach (ForgeCatalog.Rune r in ForgeCatalog.Instance.RunesFor(exo.Effect)) allowed.Add(r.Id);
+                string detail;
+                ForgeCatalog.Rune seen = RuneIcons.Identify(image, RuneIcons.LastIcon(image, shape.History, shape.H), allowed, out detail);
+                Journal("icône de l'échec : " + (seen != null ? seen.Name : "non reconnue") + " (" + detail + ")");
+                return seen;
+            };
+            ForgePass pass = Session.Commit(panel, identify);
             if (pass != null)
             {
                 lock (Store) Store.Record(pass);
@@ -260,7 +273,7 @@ namespace DofuxyaManager.Forge
                 Store.Save();
             }
             Journal("bulle " + rune.Name + " : " + quantity + " en stock" + (price > 0 ? ", prix moyen " + price : ""));
-            Process(hWnd, panel, false);   // conseil a jour (stock, couts)
+            Process(hWnd, panel, false, null);   // conseil a jour (stock, couts)
         }
 
         // Derniere ligne du chat : si le jeu refuse la rune (« Cette caractéristique ne peut pas être davantage améliorée
@@ -279,7 +292,7 @@ namespace DofuxyaManager.Forge
             if (last == null || last.Line == null || last.Line.Effect == null) return;
             Session.Blocked.Add(last.Line.Effect.Id);
             Journal("refusée par le jeu : " + last.Line.Effect.Name + " (" + text + ")");
-            Process(hWnd, Session.Panel, false);
+            Process(hWnd, Session.Panel, false, null);
         }
 
         private static byte[] Area(Bitmap image, Rectangle area)

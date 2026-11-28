@@ -43,6 +43,8 @@
     <EmbeddedResource Include="assets\ocr\latin_PP-OCRv5_rec_mobile.onnx" LogicalName="ocr.rec.onnx" />
     <!-- Catalogue de la forgemagie (outils\catalogue-forge.mjs, donnees du jeu). -->
     <EmbeddedResource Include="assets\forge\catalogue.json.gz" LogicalName="forge.catalogue.json.gz" />
+    <!-- Icones des runes (outils\icones-runes.mjs) : rune d'un echec reconnue a son icone. -->
+    <EmbeddedResource Include="assets\forge\runes\*.png" LogicalName="forge.rune.%(Filename).png" />
     <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.22.0" />
   </ItemGroup>
 

@@ -513,7 +513,8 @@ namespace DofuxyaManager.Forge
         }
 
         // Nouvel etat lu sur une image deja stable (ForgeWatcher attend la fin de l'animation) : retenu tout de suite.
-        public ForgePass Commit(ForgePanel panel)
+        // identify : sur un echec, rune reconnue a son icone dans l'historique (RuneIcons), ou null.
+        public ForgePass Commit(ForgePanel panel, Func<ForgeCatalog.Rune> identify = null)
         {
             KeepHidden(Panel, panel);
             if (Panel == null || Signature(panel) == Signature(Panel)) { Panel = panel; return null; }
@@ -521,6 +522,18 @@ namespace DofuxyaManager.Forge
             Panel = panel;
             pending = null;
             ForgePass pass = Compare(before, panel);
+            if (pass != null && pass.Estimated && pass.Outcome == Outcome.Failure && identify != null)
+            {
+                ForgeCatalog.Rune seen = identify();
+                ForgeCatalog.Effect effect;
+                if (seen != null && ForgeCatalog.Instance.Effects.TryGetValue(seen.Effect, out effect))
+                {
+                    pass.Rune = seen;
+                    pass.Effect = effect;
+                    pass.Estimated = false;
+                    pass.Detail += " (rune reconnue à son icône)";
+                }
+            }
             if (pass != null)
             {
                 Passes.Add(pass);
