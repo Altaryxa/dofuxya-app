@@ -615,10 +615,15 @@ namespace DofuxyaManager.Forge
 
         // Une passe multiple (plusieurs runes entre deux lectures) est remplacee par une passe par entree de l'historique :
         // rune du gain (un effet positif d'une taille de rune qui existe), issue d'apres la couleur (vert : critique, rouge :
-        // echec, sinon neutre si un gain est lu). Ces passes comptent (stock, registre, bilan) mais n'apprennent pas.
-        public List<ForgePass> Split(ForgePass multi, List<List<HistoryRow>> entries, Func<int, ForgeCatalog.Rune> iconRune)
+        // echec, sinon neutre si un gain est lu). Comme Assistant Forge (« etat AVANT reconstruit »), l'etat avant chaque passe
+        // est reconstruit en appliquant les effets lus dans l'historique, dans l'ordre, a l'etat connu avant le lot : si
+        // l'etat final reconstruit est exactement le tableau lu, chaque passe est coherente et apprend comme une passe isolee
+        // (case de chances, series d'echecs, tables de l'objet) ; sinon (ou rangee incomplete) le lot n'apprend rien.
+        public List<ForgePass> Split(ForgePass multi, List<List<HistoryRow>> entries, Func<int, ForgeCatalog.Rune> iconRune,
+            ForgePanel before = null, ForgePanel after = null)
         {
             List<ForgePass> passes = new List<ForgePass>();
+            List<ForgePanel> states = Reconstruct(before, after, entries);   // etat avant chaque passe, ou null
             for (int e = 0; e < entries.Count; e++)
             {
                 List<HistoryRow> rows = entries[e];
@@ -639,11 +644,75 @@ namespace DofuxyaManager.Forge
                     if (pass.Rune != null && ForgeCatalog.Instance.Effects.TryGetValue(pass.Rune.Effect, out effect)) pass.Effect = effect;
                 }
                 pass.Detail = string.Join(", ", rows.Select(r => r.Text).ToArray()) + " (passe " + (e + 1) + " sur " + entries.Count + ", lue dans l'historique)";
+                foreach (HistoryRow r in rows)
+                {
+                    if (r.Effect == null || r.Amount >= 0) continue;
+                    int n;
+                    pass.Losses.TryGetValue(r.Effect.Id, out n);
+                    pass.Losses[r.Effect.Id] = n - r.Amount;
+                    pass.LossWeight += -r.Amount * Math.Max(0, r.Effect.Weight);
+                }
+                if (states != null && pass.Rune != null)
+                {
+                    ForgePanel state = states[e];
+                    ForgeLine line = state.Lines.Find(l => l.Effect != null && l.Effect.Id == pass.Rune.Effect);
+                    pass.FillBefore = ForgeModel.Fill(state);
+                    if (line != null)
+                    {
+                        pass.ValueBefore = line.Value;
+                        pass.Case = ForgeModel.Key(state.Lines, line, pass.Rune.Bonus, Item != null ? Item.Level : 200);
+                    }
+                    pass.Coherent = true;
+                    pass.Multi = false;
+                    // Apprend comme une passe isolee, sur l'etat reconstruit avant elle.
+                    Passes.Add(pass);
+                    NoteSeries(state, pass);
+                    Learn(state, pass);
+                    Passes.Remove(pass);
+                }
                 passes.Add(pass);
             }
             int at = Passes.IndexOf(multi);
             if (at >= 0 && passes.Count > 0) { Passes.RemoveAt(at); Passes.InsertRange(at, passes); }
             return passes;
+        }
+
+        // Etats avant chaque passe du lot, reconstruits avec les effets lus ; null si une rangee est incomplete ou si l'etat
+        // final reconstruit n'est pas exactement le tableau lu (l'initiative, souvent mal lue, n'est pas comparee).
+        private static List<ForgePanel> Reconstruct(ForgePanel before, ForgePanel after, List<List<HistoryRow>> entries)
+        {
+            if (before == null || after == null) return null;
+            if (entries.Any(rows => rows.Any(r => r.Incomplete))) return null;
+            List<ForgePanel> states = new List<ForgePanel>();
+            ForgePanel state = ForgeSimulation.Copy(before);
+            foreach (List<HistoryRow> rows in entries)
+            {
+                states.Add(ForgeSimulation.Copy(state));
+                foreach (HistoryRow r in rows)
+                {
+                    if (r.Effect == null) continue;
+                    ForgeLine line = state.Lines.Find(l => l.Effect != null && l.Effect.Id == r.Effect.Id);
+                    if (line == null)
+                    {
+                        // Ligne nouvelle (exo posee) : elle apparait avec la valeur de la passe.
+                        line = new ForgeLine { Effect = r.Effect, Label = r.Effect.Name, Cells = new System.Drawing.Rectangle[0] };
+                        state.Lines.Add(line);
+                    }
+                    line.Value += r.Amount;
+                }
+            }
+            foreach (ForgeLine l in after.Lines)
+            {
+                if (l.Effect == null || l.HiddenFromView || l.Effect.Id == 174) continue;
+                ForgeLine rebuilt = state.Lines.Find(x => x.Effect != null && x.Effect.Id == l.Effect.Id);
+                if ((rebuilt != null ? rebuilt.Value : 0) != l.Value) return null;
+            }
+            foreach (ForgeLine l in state.Lines)
+            {
+                if (l.Effect == null || l.Effect.Id == 174 || l.Value == 0) continue;
+                if (!after.Lines.Exists(x => x.Effect != null && x.Effect.Id == l.Effect.Id)) return null;
+            }
+            return states;
         }
 
         // noter_issue : echecs de suite d'une ligne a une meme valeur ; un succes efface la serie.

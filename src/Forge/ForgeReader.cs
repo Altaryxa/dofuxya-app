@@ -814,6 +814,7 @@ namespace DofuxyaManager.Forge
             ForgeSession session = new ForgeSession();
             ForgeStore store = new ForgeStore();
             List<HistoryRow> previousHistory = null;
+            ForgePanel previousPanel = null;
             for (int i = 2; i < args.Length; i++)
             {
                 report.AppendLine();
@@ -860,7 +861,17 @@ namespace DofuxyaManager.Forge
                     if (previousHistory != null)
                         report.AppendLine("  historique aligné sur la capture précédente : " + (entries == null ? "impossible" : entries.Count + " passe(s) nouvelle(s) : "
                             + string.Join(" | ", entries.Select(e => string.Join(", ", e.Select(r => r.Text).ToArray())).ToArray())));
+                    if (entries != null && entries.Count > 1 && previousPanel != null)
+                    {
+                        ForgeSession trial = new ForgeSession();
+                        ForgePass multi = new ForgePass { Multi = true, Coherent = false };
+                        trial.Passes.Add(multi);
+                        List<ForgePass> split = trial.Split(multi, entries, null, previousPanel, panel);
+                        report.AppendLine("  états reconstruits : " + (split.All(x => x.Coherent) ? "état final = tableau lu, les " + split.Count + " passes apprennent" : "état final différent du tableau, pas d'apprentissage"));
+                        foreach (ForgePass x in split) report.AppendLine("    " + x.Outcome + " " + (x.Rune != null ? x.Rune.Name : "?") + " · valeur avant " + (x.ValueBefore == int.MinValue ? "?" : x.ValueBefore.ToString()) + " · remplissage " + Math.Round(x.FillBefore, 3));
+                    }
                     previousHistory = panel.History;
+                    previousPanel = panel;
                     session.Update(panel);
                     ForgePass pass = session.Update(panel);
                     if (pass != null)

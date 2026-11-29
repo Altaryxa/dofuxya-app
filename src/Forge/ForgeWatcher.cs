@@ -243,8 +243,9 @@ namespace DofuxyaManager.Forge
                         Rectangle sub = Rectangle.FromLTRB(shape.History.X, shape.History.Y, shape.History.Right, first.Y + (int)(shape.H * 1.2f));
                         string d;
                         return RuneIcons.Identify(image, RuneIcons.LastIcon(image, sub, shape.H), allowed, out d);
-                    });
-                    Journal("plusieurs runes séparées par l'historique : " + recorded.Count + " passes");
+                    }, beforePanel, panel);
+                    Journal("plusieurs runes séparées par l'historique : " + recorded.Count + " passes"
+                        + (recorded.All(p => p.Coherent) ? ", états reconstruits : apprises" : ", état final différent du tableau : pas apprises"));
                 }
                 Session.LastHistory = history;
             }
