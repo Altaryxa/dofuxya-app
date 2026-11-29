@@ -1048,6 +1048,12 @@ namespace DofuxyaManager.Forge
                 : "Le conseil habituel s'arrêtait ici ; " + l.Effect.Name + " est encore sous ta cible.");
             if (raison.Length > 0) c.StrategyNote += " Attention : " + raison + ".";
             if (choix.Item5 > 0) c.StrategyNote += " OVER : " + l.Effect.Name + " passera " + choix.Item5 + " au-dessus du max du jeu si la rune réussit (un over se perd en premier lors d'un échec).";
+            if (!c.Safe)
+            {
+                // _rune : rune plus legere et sure, proposee en alternative quand la rune choisie ne l'est pas.
+                ForgeCatalog.Rune lighter = RunesOf(ForgeCatalog.Instance, l.Effect.Id).Where(r => r.Bonus < rune.Bonus && r.Bonus * Pp(l) <= puits + 1e-9).LastOrDefault();
+                if (lighter != null) c.StrategyNote += " Option 100 % sûre pour le reliquat : " + lighter.Name + (l.Value >= SeuilMalus * lighter.Bonus ? " (ligne déjà haute pour cette petite rune : chance réduite)." : ".");
+            }
             c.Reason = c.StrategyNote;
             c.StatusText = l.Effect.Name + " : rune optimisée.";
         }

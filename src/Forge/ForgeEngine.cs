@@ -190,10 +190,31 @@ namespace DofuxyaManager.Forge
         // puis par le decalage appris de l'objet (critiques / echecs).
         public static Chances LineChances(ForgeSession session, ForgeLine line, int bonus, int value)
         {
-            if (line.Max <= 0 || bonus <= 0 || line.Effect == null) return Legacy(value, bonus, bonus * (line.Effect != null ? line.Effect.Weight : 0));
+            if (line.Max <= 0 || bonus <= 0 || line.Effect == null)
+            {
+                Chances legacy = Legacy(value, bonus, bonus * (line.Effect != null ? line.Effect.Weight : 0));
+                return LearnedRune(line, bonus, value, legacy);
+            }
             Chances b = Position(value, bonus, line.Max);
             if (session == null) return b;
             return session.Shift(session.Raw(line, bonus, value, b));
+        }
+
+        // apprentissage.chance : taux de reussite appris de la rune (au moins 15 passes lues), melange a la valeur de depart
+        // comptee comme 10 passes, borne entre 5 et 98 % ; la part de critiques suit la valeur de depart.
+        private static Chances LearnedRune(ForgeLine line, int bonus, int value, Chances d)
+        {
+            ForgeStore store = Observations;
+            if (store == null || line.Effect == null) return d;
+            ForgeCatalog.Rune rune = ForgeCatalog.Instance.RunesFor(line.Effect.Id).Find(r => r.Bonus == bonus);
+            int[] l = null;
+            if (rune != null) lock (store) store.RuneLearn.TryGetValue(rune.Id, out l);
+            if (l == null) return d;
+            int o = value >= 20 * bonus ? 3 : 0;
+            if (l[o] < 15) return d;
+            double p = Math.Min(0.98, Math.Max(0.05, (l[o + 1] + 10 * d.Success) / (l[o] + 10.0)));
+            double crit = d.Success > 0 ? d.Critical / d.Success * p : 0;
+            return new Chances { Critical = crit, Neutral = p - crit, Failure = 1 - p };
         }
 
         // Compatibilite (fenetre) : chances d'une rune sur sa ligne.
@@ -305,6 +326,9 @@ namespace DofuxyaManager.Forge
         [JsonPropertyName("puits")] public Dictionary<int, int> LossLines { get; set; } = new Dictionary<int, int>();
         [JsonPropertyName("poids_perdu")] public double LossWeight { get; set; }
         [JsonPropertyName("runes_passees")] public Dictionary<int, int[]> RuneStats { get; set; } = new Dictionary<int, int[]>();
+        // apprentissage.py : par rune, [passes, reussites, critiques] hors malus puis en malus (valeur >= 20 x bonus) ; seules
+        // les passes dont la rune est lue exactement et coherentes comptent ; sert aux lignes sans maximum connu.
+        [JsonPropertyName("chances_apprises")] public Dictionary<int, int[]> RuneLearn { get; set; } = new Dictionary<int, int[]>();
         [JsonPropertyName("prix")] public Dictionary<int, long> Prices { get; set; } = new Dictionary<int, long>();
         [JsonPropertyName("objets")] public Dictionary<int, ItemGoal> Items { get; set; } = new Dictionary<int, ItemGoal>();
         // Place du panneau de l'assistant (pixels WPF), gardee d'une session a l'autre ; 0 = place par defaut.
@@ -385,7 +409,16 @@ namespace DofuxyaManager.Forge
                 if (!Observed.TryGetValue(pass.Case, out counts)) Observed[pass.Case] = counts = new int[3];
                 counts[(int)pass.Outcome]++;
             }
-            if (pass.FillBefore >= 0)
+            if (pass.Coherent && !pass.Estimated && pass.Rune != null && pass.ValueBefore != int.MinValue && !pass.Detail.Contains("icône"))
+            {
+                int[] l;
+                if (!RuneLearn.TryGetValue(pass.Rune.Id, out l)) RuneLearn[pass.Rune.Id] = l = new int[6];
+                int o = pass.ValueBefore >= 20 * pass.Rune.Bonus ? 3 : 0;
+                l[o]++;
+                if (pass.Outcome != Outcome.Failure) l[o + 1]++;
+                if (pass.Outcome == Outcome.Critical) l[o + 2]++;
+            }
+            if (pass.FillBefore >= 0 && pass.Coherent)
             {
                 int t = ForgeModel.FillSlice(pass.FillBefore);
                 int[] counts;
@@ -415,6 +448,7 @@ namespace DofuxyaManager.Forge
                 { "certitude", certitude }, { "issue", pass.Outcome == Outcome.Critical ? "SC" : pass.Outcome == Outcome.Neutral ? "SN" : "EC" },
                 { "conseillee", pass.Advised != null ? pass.Advised.Name : null }, { "reliquat_avant", pass.ReliquatBefore }, { "reliquat_apres", pass.ReliquatAfter },
                 { "remplissage", pass.FillBefore >= 0 ? Math.Round(pass.FillBefore, 3) : (double?)null }, { "detail", pass.Detail },
+                { "q_etat", pass.Coherent ? "coherent" : "incoherent" },
             };
             DataLog.Append("forgemagie-registre.jsonl", JsonSerializer.Serialize(row) + Environment.NewLine);
         }
@@ -433,6 +467,9 @@ namespace DofuxyaManager.Forge
         public Outcome Outcome;
         public string Case;                  // case du modele avant la passe (apprentissage), null si inconnue
         public double FillBefore = -1;       // remplissage de l'objet avant la passe
+        public int ValueBefore = int.MinValue;   // valeur de la ligne de la rune avant la passe
+        public bool Coherent = true;         // tableau et reliquat avant -> apres = exactement l'effet de cette passe
+        public bool Multi;                   // plusieurs runes entre deux lectures (separees par l'historique)
         public ForgeCatalog.Rune Advised;    // rune conseillee avant la passe
         public readonly Dictionary<int, int> Losses = new Dictionary<int, int>();   // points perdus par ligne
         public double LossWeight;
@@ -451,6 +488,7 @@ namespace DofuxyaManager.Forge
         public Advice LastAdvice;
         // Lignes refusees par le jeu (« ne peut pas être davantage améliorée ») : levees des qu'une ligne baisse.
         public readonly HashSet<int> Blocked = new HashSet<int>();
+        public List<HistoryRow> LastHistory;  // historique de la derniere lecture complete (alignement des passes)
         // Echecs de suite par ligne : [valeur, nombre] (SERIE_ECHECS).
         public readonly Dictionary<int, int[]> Series = new Dictionary<int, int[]>();
         // Tables apprises en direct sur cet objet : (ligne, bonus, tranche de 5 %) -> [SC, SN, EC] (EN_DIRECT).
@@ -532,6 +570,82 @@ namespace DofuxyaManager.Forge
             }
         }
 
+        // etat_coherent / analyser_tentative : le tableau avant -> apres est exactement l'effet de cette passe (une seule ligne
+        // gagne, du bonus de la rune) et le reliquat suit la loi du puits : inchange sur un succes critique, sinon
+        // max(0, reliquat - poids de la rune + poids perdu). Une passe incoherente (lecture douteuse, plusieurs runes) n'apprend rien.
+        private static bool Coherent(ForgePanel before, ForgePanel after, ForgePass pass)
+        {
+            if (pass.Multi || pass.Rune == null) return false;
+            if (pass.Outcome != Outcome.Failure)
+            {
+                ForgeLine b = before.Lines.Find(l => l.Effect != null && l.Effect.Id == pass.Rune.Effect);
+                ForgeLine a = after.Lines.Find(l => l.Effect != null && l.Effect.Id == pass.Rune.Effect);
+                if (b == null || a == null || a.Value - b.Value != pass.Rune.Bonus) return false;
+            }
+            if (!before.Reliquat.HasValue || !after.Reliquat.HasValue) return true;
+            ForgeCatalog.Effect effect;
+            if (!ForgeCatalog.Instance.Effects.TryGetValue(pass.Rune.Effect, out effect)) return true;
+            double w = pass.Rune.Bonus * Math.Max(0, effect.Weight);
+            double expected = pass.Outcome == Outcome.Critical ? before.Reliquat.Value : Math.Max(0, before.Reliquat.Value - w + pass.LossWeight);
+            return Math.Abs(expected - after.Reliquat.Value) <= 0.25 + 0.05 * w;
+        }
+
+        // historique.nouvelles_entrees : rangees ajoutees en bas entre deux lectures (la plus recente en bas, les plus anciennes
+        // disparaissent par le haut), ou null si les deux listes ne s'alignent pas avec certitude. Chaque icone ouvre une passe.
+        public static List<List<HistoryRow>> NewEntries(List<HistoryRow> before, List<HistoryRow> after)
+        {
+            if (before == null || after == null) return null;
+            Func<HistoryRow, string> key = r => ForgeCatalog.LabelKey(r.Text, false) + "|" + r.Color;
+            int overlap = -1;
+            for (int o = Math.Min(before.Count, after.Count); o >= 0; o--)
+            {
+                bool same = true;
+                for (int i = 0; i < o && same; i++) same = key(before[before.Count - o + i]) == key(after[i]);
+                if (same) { overlap = o; break; }
+            }
+            if (overlap < 0 || (overlap == 0 && before.Count > 0 && after.Count >= before.Count)) return null;
+            List<List<HistoryRow>> entries = new List<List<HistoryRow>>();
+            for (int i = overlap; i < after.Count; i++)
+            {
+                if (after[i].Icon || entries.Count == 0) entries.Add(new List<HistoryRow>());
+                entries[entries.Count - 1].Add(after[i]);
+            }
+            return entries;
+        }
+
+        // Une passe multiple (plusieurs runes entre deux lectures) est remplacee par une passe par entree de l'historique :
+        // rune du gain (un effet positif d'une taille de rune qui existe), issue d'apres la couleur (vert : critique, rouge :
+        // echec, sinon neutre si un gain est lu). Ces passes comptent (stock, registre, bilan) mais n'apprennent pas.
+        public List<ForgePass> Split(ForgePass multi, List<List<HistoryRow>> entries, Func<int, ForgeCatalog.Rune> iconRune)
+        {
+            List<ForgePass> passes = new List<ForgePass>();
+            for (int e = 0; e < entries.Count; e++)
+            {
+                List<HistoryRow> rows = entries[e];
+                HistoryRow gain = rows.Find(r => r.Effect != null && r.Amount > 0 && !r.Incomplete);
+                ForgePass pass = new ForgePass { At = multi.At, Coherent = false, Multi = true, Advised = multi.Advised };
+                if (gain != null)
+                {
+                    pass.Effect = gain.Effect;
+                    pass.Rune = ForgeCatalog.Instance.RunesFor(gain.Effect.Id).Find(r => r.Bonus == gain.Amount);
+                    pass.Outcome = rows[0].Color == 'v' && rows.Count(r => r.Effect != null) == 1 ? Outcome.Critical : Outcome.Neutral;
+                }
+                else
+                {
+                    pass.Outcome = Outcome.Failure;
+                    pass.Rune = iconRune != null ? iconRune(e) : null;
+                    pass.Estimated = pass.Rune == null;
+                    ForgeCatalog.Effect effect;
+                    if (pass.Rune != null && ForgeCatalog.Instance.Effects.TryGetValue(pass.Rune.Effect, out effect)) pass.Effect = effect;
+                }
+                pass.Detail = string.Join(", ", rows.Select(r => r.Text).ToArray()) + " (passe " + (e + 1) + " sur " + entries.Count + ", lue dans l'historique)";
+                passes.Add(pass);
+            }
+            int at = Passes.IndexOf(multi);
+            if (at >= 0 && passes.Count > 0) { Passes.RemoveAt(at); Passes.InsertRange(at, passes); }
+            return passes;
+        }
+
         // noter_issue : echecs de suite d'une ligne a une meme valeur ; un succes efface la serie.
         private void NoteSeries(ForgePanel before, ForgePass pass)
         {
@@ -604,10 +718,15 @@ namespace DofuxyaManager.Forge
             }
             if (pass != null)
             {
+                pass.Coherent = Coherent(before, panel, pass);
+                if (!pass.Coherent) pass.Detail += " (passe incohérente : pas apprise)";
                 Passes.Add(pass);
                 if (pass.Detail.Contains(" -") || pass.Detail.StartsWith("-")) Blocked.Clear();   // du poids s'est libere
-                NoteSeries(before, pass);
-                Learn(before, pass);
+                if (pass.Coherent)
+                {
+                    NoteSeries(before, pass);
+                    Learn(before, pass);
+                }
             }
             return pass;
         }
@@ -668,6 +787,7 @@ namespace DofuxyaManager.Forge
                 if (pass.Rune == null) { pass.Rune = LastAdvice != null ? LastAdvice.Rune : null; pass.Estimated = true; }
                 ForgeLine old = before.Lines.Find(delegate(ForgeLine l) { return l.Effect != null && l.Effect.Id == gained.Effect.Id; });
                 if (pass.Rune != null && old != null) pass.Case = ForgeModel.Key(before.Lines, old, pass.Rune.Bonus, Item != null ? Item.Level : 200);
+                if (old != null) pass.ValueBefore = old.Value;
             }
             else
             {
@@ -680,7 +800,12 @@ namespace DofuxyaManager.Forge
                     ForgeLine old = before.Lines.Find(delegate(ForgeLine l) { return l.Effect != null && l.Effect.Id == LastAdvice.Line.Effect.Id; });
                     if (old != null) pass.Case = ForgeModel.Key(before.Lines, old, LastAdvice.Rune.Bonus, Item != null ? Item.Level : 200);
                 }
-                if (gains.Count > 1) pass.Detail += " (plusieurs runes entre deux lectures)";
+                if (gains.Count > 1) { pass.Detail += " (plusieurs runes entre deux lectures)"; pass.Multi = true; }
+                else if (pass.Effect != null)
+                {
+                    ForgeLine old = before.Lines.Find(l => l.Effect != null && l.Effect.Id == pass.Effect.Id);
+                    if (old != null) pass.ValueBefore = old.Value;
+                }
             }
             return pass;
         }

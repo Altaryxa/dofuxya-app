@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Linq;
 using System.Threading;
 
 namespace DofuxyaManager.Forge
@@ -54,6 +55,7 @@ namespace DofuxyaManager.Forge
         [System.Runtime.InteropServices.DllImport("user32.dll")]
         private static extern bool ScreenToClient(IntPtr hWnd, ref POINT point);
         private DateTime lastFull = DateTime.MinValue;
+        private DateTime lastStocks = DateTime.MinValue;
 
         // « Nouvel exemplaire » : meme objet, nouvelle session (bilan de la precedente archive).
         public void NewCopy()
@@ -129,6 +131,7 @@ namespace DofuxyaManager.Forge
                     if (panel.Lines.Count == 0) { layout = null; Hide(hWnd); return 150; }
                     previous = processed = Signature(image, layout);
                     Process(hWnd, panel, true, image);
+                    ReadStocks(hWnd, image, Session.Panel);
                     lastFull = DateTime.UtcNow;
                 }
                 return 120;
@@ -145,6 +148,7 @@ namespace DofuxyaManager.Forge
                 {
                     previous = signature;
                     busySent = false;
+                    if (DateTime.UtcNow - lastStocks > TimeSpan.FromSeconds(15) && Session != null && Session.Panel != null) ReadStocks(hWnd, image, Session.Panel);
                     return 120;
                 }
                 if (Differs(signature, previous))
@@ -199,6 +203,8 @@ namespace DofuxyaManager.Forge
         private void Process(IntPtr hWnd, ForgePanel panel, bool full, Bitmap image)
         {
             Visible = true;
+            if (full) CompleteBounds(panel);
+            if (full && image != null && layout != null) panelHistory = panel.History;
             ForgeCatalog.Item item = full || Session == null ? Recognize(panel) : Session.Item;
             if (Session == null || (full && !SameItem(Session, item, panel)))
             {
@@ -220,8 +226,33 @@ namespace DofuxyaManager.Forge
                 Journal("icône de l'échec : " + (seen != null ? seen.Name : "non reconnue") + " (" + detail + ")");
                 return seen;
             };
+            ForgePanel beforePanel = Session.Panel;
             ForgePass pass = Session.Commit(panel, identify);
-            if (pass != null)
+            List<ForgePass> recorded = new List<ForgePass>();
+            if (pass != null && pass.Multi && image != null && shape != null)
+            {
+                // Plusieurs runes entre deux lectures : l'historique dit lesquelles (alignement avec la lecture precedente).
+                List<HistoryRow> history = ForgeReader.ReadHistoryOnly(image, shape);
+                List<List<HistoryRow>> entries = ForgeSession.NewEntries(Session.LastHistory, history);
+                if (entries != null && entries.Count > 1)
+                {
+                    HashSet<int> allowed = RuneIcons.AllowedFor(panel);
+                    recorded = Session.Split(pass, entries, delegate(int e)
+                    {
+                        HistoryRow first = entries[e][0];
+                        Rectangle sub = Rectangle.FromLTRB(shape.History.X, shape.History.Y, shape.History.Right, first.Y + (int)(shape.H * 1.2f));
+                        string d;
+                        return RuneIcons.Identify(image, RuneIcons.LastIcon(image, sub, shape.H), allowed, out d);
+                    });
+                    Journal("plusieurs runes séparées par l'historique : " + recorded.Count + " passes");
+                }
+                Session.LastHistory = history;
+            }
+            else if (full && panelHistory != null) Session.LastHistory = panelHistory;
+            if (pass != null && recorded.Count == 0) recorded.Add(pass);
+            if (pass != null) Analyse(beforePanel, panel, recorded);
+            foreach (ForgePass extra in recorded) if (extra != pass) lock (Store) Store.Record(extra, Session.ItemLabel);
+            if (pass != null && recorded.Contains(pass))
             {
                 lock (Store) Store.Record(pass, Session.ItemLabel);
                 // Passe dont la rune est SURE (un gain d'une taille de rune qui existe) : son icone, telle que le jeu l'affiche
@@ -238,6 +269,9 @@ namespace DofuxyaManager.Forge
             lock (Store) advice = ForgeAdvisor.Advise(Session.Panel, Store.GoalFor(Session.Item != null ? Session.Item.Id : 0), Store, Session);
             Session.LastAdvice = advice;
             Raise(new ForgeState { Window = hWnd, Visible = true, Session = Session, Advice = advice, NewPass = pass });
+            // Historique de reference a jour apres chaque passe (relu une fois le conseil affiche) : la prochaine passe multiple
+            // s'alignera sur lui.
+            if (pass != null && !pass.Multi && !full && image != null && shape != null) Session.LastHistory = ForgeReader.ReadHistoryOnly(image, shape);
         }
 
         // Bulle d'info d'une rune (souris posee sur une case du tableau) : « Quantité en inventaire » et « Prix moyen »
@@ -349,6 +383,69 @@ namespace DofuxyaManager.Forge
                 + session.Count(Outcome.Failure) + " EC) · " + ForgeAdvisor.Kamas(spent) + Environment.NewLine);
         }
 
+        // _completer_bornes / objets.completer_bornes : un Min ou Max non lu est repris de la lecture precedente de la meme ligne
+        // (si c'est bien le meme objet : plus de la moitie des lignes en commun), sinon de l'objet reconnu ; jamais une borne
+        // lue n'est changee. Une ligne qui reste sans borne est ecartee.
+        private void CompleteBounds(ForgePanel panel)
+        {
+            if (!panel.Lines.Exists(l => l.BoundsMissing)) return;
+            ForgePanel previous = Session != null ? Session.Panel : null;
+            int common = previous == null ? 0 : panel.Lines.Count(l => l.Effect != null && previous.Lines.Exists(p => p.Effect != null && p.Effect.Id == l.Effect.Id));
+            bool same = previous != null && 2 * common > panel.Lines.Count;
+            ForgeCatalog.Item item = Recognize(panel);
+            foreach (ForgeLine l in panel.Lines.Where(x => x.BoundsMissing && x.Effect != null).ToList())
+            {
+                ForgeLine old = same ? previous.Lines.Find(p => p.Effect != null && p.Effect.Id == l.Effect.Id && !p.BoundsMissing) : null;
+                int[] own = item != null ? item.Lines.FirstOrDefault(o => o[0] == l.Effect.Id && (l.Min == int.MinValue || o[1] == l.Min) && (l.Max == int.MinValue || o[2] == l.Max)) : null;
+                if (l.Min == int.MinValue) l.Min = old != null ? old.Min : own != null ? own[1] : int.MinValue;
+                if (l.Max == int.MinValue) l.Max = old != null ? old.Max : own != null ? own[2] : int.MinValue;
+                l.BoundsMissing = l.Min == int.MinValue || l.Max == int.MinValue;
+            }
+            foreach (ForgeLine l in panel.Lines.Where(x => x.BoundsMissing).ToList())
+            {
+                panel.Warnings.Add("ligne « " + l.Label + " » : min ou max non lu");
+                panel.Lines.Remove(l);
+            }
+        }
+
+        private List<HistoryRow> panelHistory;
+
+        // Stock lu sur les cases du tableau (cases_runes) : a l'ouverture puis toutes les 15 s quand rien ne bouge ; une case
+        // illisible ne change rien.
+        private void ReadStocks(IntPtr hWnd, Bitmap image, ForgePanel panel)
+        {
+            lastStocks = DateTime.UtcNow;
+            Dictionary<int, int> stocks = ForgeReader.ReadCellStocks(image, panel);
+            if (stocks.Count == 0) return;
+            bool changed = false;
+            lock (Store)
+            {
+                foreach (KeyValuePair<int, int> s in stocks)
+                {
+                    int old;
+                    if (!Store.Stock.TryGetValue(s.Key, out old) || old != s.Value) { Store.Stock[s.Key] = s.Value; changed = true; }
+                }
+                if (changed) Store.Save();
+            }
+            if (changed) Process(hWnd, panel, false, null);
+        }
+
+        // analyse.py : une ligne par passe (objet avant / apres : valeur, min, max de chaque ligne et reliquat ; runes lues).
+        private void Analyse(ForgePanel before, ForgePanel after, List<ForgePass> passes)
+        {
+            Func<ForgePanel, object> state = p => p == null ? null : new Dictionary<string, object>
+            {
+                { "reliquat", p.Reliquat },
+                { "lignes", p.Lines.Where(l => l.Effect != null).Select(l => new Dictionary<string, object> { { "ligne", l.Effect.Name }, { "valeur", l.Value }, { "min", l.Min }, { "max", l.Max } }).ToList() },
+            };
+            Dictionary<string, object> row = new Dictionary<string, object>
+            {
+                { "heure", DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff") }, { "objet", Session != null ? Session.ItemLabel : "" }, { "avant", state(before) }, { "apres", state(after) },
+                { "runes", passes.Select(p => new Dictionary<string, object> { { "rune", p.Rune != null ? p.Rune.Name : null }, { "issue", p.Outcome.ToString() }, { "estimee", p.Estimated }, { "detail", p.Detail } }).ToList() },
+            };
+            DataLog.Append("forgemagie-analyse.jsonl", System.Text.Json.JsonSerializer.Serialize(row) + Environment.NewLine);
+        }
+
         private void Raise(ForgeState state)
         {
             Action<ForgeState> handler = Changed;
@@ -400,7 +497,7 @@ namespace DofuxyaManager.Forge
             foreach (ForgeLine line in panel.Lines)
             {
                 // Une ligne d'exo n'a pas de bornes : seules les lignes a max > 0 comptent.
-                if (line.Effect != null && line.Max > 0) lines.Add(new[] { line.Effect.Id, line.Min, line.Max });
+                if (line.Effect != null && line.Max > 0 && !line.BoundsMissing) lines.Add(new[] { line.Effect.Id, line.Min, line.Max });
             }
             List<ForgeCatalog.Item> items = ForgeCatalog.Instance.Match(lines);
             if (items.Count == 0) return null;

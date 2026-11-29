@@ -265,6 +265,26 @@ namespace DofuxyaManager.Forge
                 if (advised) name.FontWeight = FontWeights.Bold;
                 AddRow(grid, r++, Cell(line.Max == 0 ? "-" : line.Min.ToString()), Cell(line.Max == 0 ? "-" : line.Max.ToString()), name,
                     Cell(line.Value + (line.Percent ? " %" : "")), Cell(target + (lineGoal.Over > 0 ? " +" + lineGoal.Over : "")), Colored(state, color));
+                // vue_chances : chances SC / SN / EC de chaque rune de la ligne (Ba, Pa, Ra), estimations mesurées, pas la formule du jeu.
+                List<string> per = new List<string>();
+                foreach (ForgeCatalog.Rune rune in ForgeAdvisor.RunesOf(ForgeCatalog.Instance, line.Effect.Id))
+                {
+                    Chances ch = ForgeModel.LineChances(session, line, rune.Bonus, line.Value);
+                    int stock = store.StockOf(rune.Id);
+                    per.Add(ForgeAdvisor.ShortName(rune) + " " + Chances.Percent(ch.Critical) + " / " + Chances.Percent(ch.Neutral) + " / " + Chances.Percent(ch.Failure)
+                        + (stock >= 0 ? " (" + stock + ")" : ""));
+                }
+                if (per.Count > 0)
+                {
+                    TextBlock detail = Hint(string.Join("  ·  ", per.ToArray()));
+                    detail.FontSize = 11;
+                    detail.Margin = new Thickness(2, 0, 2, 4);
+                    grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+                    Grid.SetRow(detail, r++);
+                    Grid.SetColumn(detail, 2);
+                    Grid.SetColumnSpan(detail, 4);
+                    grid.Children.Add(detail);
+                }
             }
             body.Children.Add(grid);
             if (session.Passes.Count > 0)

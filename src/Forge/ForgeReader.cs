@@ -22,6 +22,7 @@ namespace DofuxyaManager.Forge
         // Cases des runes de la ligne, de la plus petite a la plus grosse (simple, Pa, Ra) : coordonnees de la fenetre.
         public Rectangle[] Cells = new Rectangle[0];
         public bool HiddenFromView;          // ligne sortie de la vue (tableau defile) : derniere valeur lue
+        public bool BoundsMissing;           // Min ou Max non lu : a reprendre de la lecture precedente ou de l'objet
 
         public override string ToString()
         {
@@ -188,6 +189,14 @@ namespace DofuxyaManager.Forge
             return layout == null ? null : Read(window, layout);
         }
 
+        // Historique seul (plusieurs runes passees entre deux lectures : il dit lesquelles).
+        public static List<HistoryRow> ReadHistoryOnly(Bitmap window, Layout layout)
+        {
+            ForgePanel panel = new ForgePanel();
+            ReadHistory(window, layout.History, panel);
+            return panel.History;
+        }
+
         public static ForgePanel Read(Bitmap window, Layout layout)
         {
             ForgePanel panel = new ForgePanel { Profession = layout.Profession, Table = layout.Table, Coop = layout.Coop };
@@ -273,6 +282,130 @@ namespace DofuxyaManager.Forge
             return r;
         }
 
+        // ---------- Stock lu sur les cases (cases_runes.py) ----------
+        // Chaque ligne a 1 a 3 cases (une par taille de rune) ; une case pleine affiche la quantite en haut a gauche, une case
+        // vide est une boite sombre unie (0). Les chiffres blancs sont isoles a trois seuils (170, 150, 190) et lus par
+        // PP-OCRv5 sans reperage ; un nombre n'est garde que si au moins deux lectures donnent le meme et qu'aucune ne dit
+        // autre chose. Illisible : on ne touche pas au stock connu.
+        private static readonly int[] WhiteThresholds = { 170, 150, 190 };
+        public static string DebugFolder;   // essais : images des chiffres envoyees a la lecture
+
+        public static Dictionary<int, int> ReadCellStocks(Bitmap window, ForgePanel panel)
+        {
+            Dictionary<int, int> stocks = new Dictionary<int, int>();
+            PaddleOcr engine = ScreenReader.PaddleEngine();
+            if (engine == null) return stocks;
+            List<Bitmap> crops = new List<Bitmap>();
+            List<Tuple<int, int>> owners = new List<Tuple<int, int>>();   // (rune, seuil)
+            try
+            {
+                foreach (ForgeLine line in panel.Lines)
+                {
+                    if (line.Effect == null || line.HiddenFromView || line.Cells.Length == 0) continue;
+                    List<ForgeCatalog.Rune> runes = ForgeAdvisor.RunesOf(ForgeCatalog.Instance, line.Effect.Id);
+                    for (int k = 0; k < runes.Count && k < line.Cells.Length; k++)
+                    {
+                        Rectangle cell = Rectangle.Intersect(line.Cells[k], new Rectangle(0, 0, window.Width, window.Height));
+                        if (cell.Width < 8) continue;
+                        string state = CellState(window, cell);
+                        if (state == "vide") { stocks[runes[k].Id] = 0; continue; }
+                        if (state != "pleine") continue;
+                        int size = cell.Width;
+                        // Le nombre commence au bord gauche de l'icone et peut deborder a droite jusqu'a la case suivante.
+                        int right = k + 1 < line.Cells.Length ? line.Cells[k + 1].X - 2 : cell.Right + size / 3;
+                        Rectangle digits = Rectangle.Intersect(Rectangle.FromLTRB(cell.X - size / 10, cell.Y - size / 5, right, cell.Y + size * 3 / 4),
+                            new Rectangle(0, 0, window.Width, window.Height));
+                        foreach (int threshold in WhiteThresholds)
+                        {
+                            crops.Add(WhiteDigits(window, digits, threshold));
+                            owners.Add(Tuple.Create(runes[k].Id, threshold));
+                        }
+                    }
+                }
+                if (crops.Count == 0) return stocks;
+                if (DebugFolder != null) for (int i = 0; i < crops.Count; i++) crops[i].Save(System.IO.Path.Combine(DebugFolder, "case-" + owners[i].Item1 + "-" + owners[i].Item2 + ".png"));
+                double[] scores;
+                string[] texts = engine.RecognizeCrops(crops, out scores);
+                Dictionary<int, List<string>> reads = new Dictionary<int, List<string>>();
+                for (int i = 0; i < texts.Length; i++)
+                {
+                    string t = Digits(texts[i]);
+                    List<string> list;
+                    if (!reads.TryGetValue(owners[i].Item1, out list)) reads[owners[i].Item1] = list = new List<string>();
+                    if (t != null) list.Add(t);
+                }
+                foreach (KeyValuePair<int, List<string>> entry in reads)
+                {
+                    if (entry.Value.Count < 2 || entry.Value.Distinct().Count() != 1) continue;
+                    stocks[entry.Key] = int.Parse(entry.Value[0], CultureInfo.InvariantCulture);
+                }
+            }
+            finally
+            {
+                foreach (Bitmap b in crops) b.Dispose();
+            }
+            return stocks;
+        }
+
+        // « pleine » (icone + nombre), « vide » (boite sombre unie) ou « autre » (fiche posee par-dessus…) : ecart-type et
+        // mediane de la clarte de la case (_etat_case).
+        private static string CellState(Bitmap window, Rectangle cell)
+        {
+            int stride;
+            byte[] px;
+            using (Bitmap crop = window.Clone(cell, PixelFormat.Format24bppRgb)) px = Pixels(crop, out stride);
+            List<int> v = new List<int>();
+            for (int y = 0; y < cell.Height; y++)
+                for (int x = 0; x < cell.Width; x++) { int i = y * stride + x * 3; v.Add(Math.Max(px[i], Math.Max(px[i + 1], px[i + 2]))); }
+            v.Sort();
+            double median = v[v.Count / 2], mean = v.Average(), sd = Math.Sqrt(v.Average(z => (z - mean) * (z - mean)));
+            if (median < 40 || median > 120) return "autre";
+            if (sd < 6) return "vide";
+            return sd >= 20 ? "pleine" : "autre";
+        }
+
+        // Chiffres blancs seuls (texte noir sur fond blanc), agrandis trois fois avec une marge : ce que PP-OCRv5 lit le mieux.
+        private static Bitmap WhiteDigits(Bitmap window, Rectangle zone, int threshold)
+        {
+            int stride;
+            byte[] px;
+            using (Bitmap crop = window.Clone(zone, PixelFormat.Format24bppRgb)) px = Pixels(crop, out stride);
+            int scale = 3, pad = 12;
+            Bitmap result = new Bitmap(zone.Width * scale + 2 * pad, zone.Height * scale + 2 * pad, PixelFormat.Format24bppRgb);
+            using (Graphics g = Graphics.FromImage(result))
+            {
+                g.Clear(Color.White);
+                using (SolidBrush black = new SolidBrush(Color.Black))
+                {
+                    for (int y = 0; y < zone.Height; y++)
+                        for (int x = 0; x < zone.Width; x++)
+                        {
+                            int i = y * stride + x * 3;
+                            if (Math.Min(px[i], Math.Min(px[i + 1], px[i + 2])) > threshold) g.FillRectangle(black, pad + x * scale, pad + y * scale, scale, scale);
+                        }
+                }
+            }
+            return result;
+        }
+
+        // Texte lu -> chiffres (confusions courantes corrigees), ou null s'il ne ressemble pas a une quantite.
+        private static string Digits(string text)
+        {
+            StringBuilder s = new StringBuilder();
+            foreach (char c in (text ?? "").Trim())
+            {
+                if (char.IsDigit(c)) s.Append(c);
+                else if ("LlIi|!".IndexOf(c) >= 0) s.Append('1');
+                else if ("OoQD".IndexOf(c) >= 0) s.Append('0');
+                else if ("Ss".IndexOf(c) >= 0) s.Append('5');
+                else if (c == 'B') s.Append('8');
+                else if (c == 'Z') s.Append('2');
+                else if (c == ' ' || c == ' ') continue;
+                else return null;
+            }
+            return s.Length > 0 && s.Length <= 5 ? s.ToString() : null;
+        }
+
         // ---------- Tableau ----------
 
         private static readonly Regex ValueLabel = new Regex(@"(-?\d{1,5})\s*(%?)\s*([A-Za-zÀ-ÿ][A-Za-zÀ-ÿ' ]{1,40})$");
@@ -353,17 +486,20 @@ namespace DofuxyaManager.Forge
                 }
                 if (hasMin != hasMax)
                 {
-                    panel.Warnings.Add("ligne « " + line.Label + " » : min ou max non lu");
-                    continue;
+                    // Min ou Max mal lu : la ligne est gardee, sa borne manquante sera reprise de la lecture precedente ou
+                    // de l'objet reconnu (_completer_bornes) ; sinon elle sera ecartee.
+                    line.BoundsMissing = true;
+                    if (!hasMin) line.Min = int.MinValue;
+                    if (!hasMax) line.Max = int.MinValue;
                 }
                 // Ni min ni max : ligne ajoutee par la forgemagie (exo), sans bornes (Min = Max = 0).
                 line.Effect = catalog.FindEffect(line.Label, line.Percent);
                 if (line.Effect == null) panel.Warnings.Add("libellé inconnu : « " + line.Label + " »");
                 int cy = (y0 + y1) / 2;
                 line.Row = Rectangle.FromLTRB(table.X, cy - (int)(h * 1.4f), table.Right, cy + (int)(h * 1.4f));
-                // Les icones sont un peu a droite des titres « Pa » / « Ra » (mesure sur les captures : +12 % d'un pas).
+                // Les icones sont a droite des titres « Pa » / « Ra » (mesure sur les captures : centre a +26 % d'un pas).
                 int size = (int)(step * 0.88f);
-                float shift = step * 0.12f;
+                float shift = step * 0.26f;
                 line.Cells = new[]
                 {
                     Cell(paX - step + shift, cy, size), Cell(paX + shift, cy, size), Cell(paX + step + shift, cy, size),
@@ -677,6 +813,7 @@ namespace DofuxyaManager.Forge
             // Session simulee : chaque capture lue « deux fois » (comme deux lectures concordantes en jeu).
             ForgeSession session = new ForgeSession();
             ForgeStore store = new ForgeStore();
+            List<HistoryRow> previousHistory = null;
             for (int i = 2; i < args.Length; i++)
             {
                 report.AppendLine();
@@ -712,9 +849,18 @@ namespace DofuxyaManager.Forge
                     List<ForgeCatalog.Item> items = ForgeCatalog.Instance.Match(signature);
                     report.AppendLine("  objet reconnu : " + (items.Count == 0 ? "aucun" : string.Join(", ", items.ConvertAll(delegate(ForgeCatalog.Item it) { return it.Name + " (niv. " + it.Level + ")"; }).ToArray())));
                     if (panel.EmptyHistory) report.AppendLine("  historique vide");
+                    DebugFolder = System.IO.Path.GetDirectoryName(args[1]);
+                    Dictionary<int, int> cellStocks = ReadCellStocks(image, panel);
+                    DebugFolder = null;
+                    report.AppendLine("  stock lu sur les cases : " + string.Join(", ", cellStocks.Select(kv => ForgeCatalog.Instance.Runes.Find(r => r.Id == kv.Key).Name + " " + kv.Value).ToArray()));
                     foreach (HistoryRow row in panel.History) report.AppendLine("  " + row);
                     foreach (string warning in panel.Warnings) report.AppendLine("  ! " + warning);
 
+                    List<List<HistoryRow>> entries = ForgeSession.NewEntries(previousHistory, panel.History);
+                    if (previousHistory != null)
+                        report.AppendLine("  historique aligné sur la capture précédente : " + (entries == null ? "impossible" : entries.Count + " passe(s) nouvelle(s) : "
+                            + string.Join(" | ", entries.Select(e => string.Join(", ", e.Select(r => r.Text).ToArray())).ToArray())));
+                    previousHistory = panel.History;
                     session.Update(panel);
                     ForgePass pass = session.Update(panel);
                     if (pass != null)

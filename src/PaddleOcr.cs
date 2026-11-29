@@ -122,6 +122,12 @@ namespace DofuxyaManager
             return lines;
         }
 
+        // Lecture directe d'images deja decoupees (une ligne de texte chacune), sans reperage : par lots.
+        public string[] RecognizeCrops(List<Bitmap> crops, out double[] scores)
+        {
+            return RecognizeAll(crops, out scores);
+        }
+
         // ---------- Detection (DB) ----------
 
         private List<Rectangle> Detect(Bitmap image, int minSide)
