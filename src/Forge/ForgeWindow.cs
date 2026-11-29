@@ -15,7 +15,7 @@ namespace DofuxyaManager.Forge
     // cache quand ni le jeu ni Dofuxya ne sont au premier plan.
     internal sealed class ForgeWindow : Window
     {
-        private static readonly string[] Tabs = { "Suivi", "Objectif", "Stock et coûts", "Analyse" };
+        private static readonly string[] Tabs = { "Suivi", "Objectif", "Stock et coûts", "Simuler", "Analyse" };
         private readonly ForgeWatcher watcher;
         private readonly StackPanel body = new StackPanel();
         private readonly List<Button> tabButtons = new List<Button>();
@@ -167,7 +167,7 @@ namespace DofuxyaManager.Forge
         // que tu aies fini d'ecrire.
         public void Refresh()
         {
-            if (tab == 0 || tab == 3 || !IsKeyboardFocusWithin) Rebuild();
+            if (tab == 0 || tab == 4 || (tab != 3 && !IsKeyboardFocusWithin)) Rebuild();
         }
 
         private void Rebuild()
@@ -176,6 +176,7 @@ namespace DofuxyaManager.Forge
                 tabButtons[i].Foreground = Ui.Paint(i == tab ? Ui.ColAccent : Ui.ColMuted);
             body.Children.Clear();
             ForgeSession session = watcher.Session;
+            if (tab == 3) { BuildSimulate(session); return; }
             if (session == null || session.Panel == null)
             {
                 body.Children.Add(Section("Aucun atelier lu pour l'instant."));
@@ -227,6 +228,12 @@ namespace DofuxyaManager.Forge
                     CornerRadius = new CornerRadius(8), Padding = new Thickness(12, 10, 12, 10), Margin = new Thickness(0, 10, 0, 6), Child = card,
                 });
             }
+
+            Button copy = Ui.MakeButton("Nouvel exemplaire", false, delegate { watcher.NewCopy(); Rebuild(); });
+            copy.HorizontalAlignment = HorizontalAlignment.Left;
+            copy.Margin = new Thickness(0, 4, 0, 4);
+            Ui.SetTip(copy, "Même objet, nouvel exemplaire : nouvelle session (passes, coûts, séries d'échecs) ; le bilan de la précédente est archivé.");
+            body.Children.Add(copy);
 
             Chances? passe = ForgeModel.PassChances(session.Panel);
             double fill = ForgeModel.Fill(session.Panel);
@@ -454,6 +461,26 @@ namespace DofuxyaManager.Forge
                 }
             }
             body.Children.Add(grid);
+            // Liste de courses (courses.py) : runes du plan en cours (rune conseillee + suite, sans echec) comparees au stock.
+            Advice plan = session.LastAdvice;
+            if (plan != null && plan.Rune != null)
+            {
+                Dictionary<string, int> needs = new Dictionary<string, int>();
+                List<string> names = new List<string> { ForgeAdvisor.ShortName(plan.Rune) };
+                if (plan.Plan.Count > 0) names = plan.Plan;
+                foreach (string name in names) { int n; needs.TryGetValue(name, out n); needs[name] = n + 1; }
+                List<string> buy = new List<string>();
+                foreach (KeyValuePair<string, int> need in needs)
+                {
+                    ForgeCatalog.Rune rune = ForgeCatalog.Instance.Runes.Find(r => ForgeAdvisor.ShortName(r) == need.Key);
+                    int stock = rune != null ? store.StockOf(rune.Id) : -1;
+                    int missing = stock < 0 ? need.Value : Math.Max(0, need.Value - stock);
+                    if (missing > 0) buy.Add(missing + " × " + (rune != null ? rune.Name : need.Key) + (stock < 0 ? " (stock inconnu)" : ""));
+                }
+                body.Children.Add(Section("Liste de courses (plan en cours, sans échec)"));
+                body.Children.Add(buy.Count > 0 ? Cell(string.Join(" · ", buy.ToArray())) : Hint("Ton stock couvre le plan en cours."));
+                body.Children.Add(Hint("Nom à coller dans la recherche de l'hôtel de vente : le nom de la rune tel qu'affiché ci-dessus."));
+            }
             body.Children.Add(Section("Session"));
             body.Children.Add(Cell(session.Passes.Count + " passe(s) · dépensé " + ForgeAdvisor.Kamas(session.Spent(store)) + " (runes sans prix non comptées)."));
             if (session.LastAdvice != null && session.LastAdvice.PlanCost > 0)
@@ -490,6 +517,137 @@ namespace DofuxyaManager.Forge
                 if (ForgeCatalog.Instance.Effects.TryGetValue(entry.Key, out effect)) series.Add(effect.Name + " : " + entry.Value[1] + " échec(s) de suite à " + entry.Value[0]);
             }
             if (series.Count > 0) body.Children.Add(Hint("Séries d'échecs : " + string.Join(" · ", series.ToArray()) + " (à 3, la ligne est laissée si elle est proche de sa cible)."));
+
+            // Observation (observation.py) : issues par tranche de remplissage ; tes passes affinent les chances par defaut.
+            body.Children.Add(Section("Observation : chances d'une passe selon le remplissage de l'objet"));
+            Grid obs = Columns(120, 70, 170, 170);
+            AddRow(obs, 0, Head("Remplissage"), Head("Passes"), Head("Par défaut"), Head("Affinées (tes passes)"));
+            string[] labels = { "sous 65 %", "65 à 80 %", "80 à 90 %", "90 % et plus" };
+            for (int i = 0; i < ForgeModel.FillSlices.Length; i++)
+            {
+                int[] c;
+                lock (store) store.ObservedFill.TryGetValue(i, out c);
+                int n = c != null ? c[0] + c[1] + c[2] : 0;
+                AddRow(obs, i + 1, Cell(labels[i]), Cell(n.ToString()), Cell(Short(ForgeModel.DefaultSlice(i))), Cell(Short(ForgeModel.Slice(i))));
+            }
+            body.Children.Add(obs);
+            body.Children.Add(Hint("Les valeurs par défaut comptent comme " + ForgeModel.ObservationPrior + " passes par tranche."));
+
+            List<string> puits = new List<string>();
+            lock (store)
+            {
+                foreach (KeyValuePair<int, int> loss in store.LossLines.OrderByDescending(k => k.Value).Take(8))
+                {
+                    ForgeCatalog.Effect effect;
+                    if (ForgeCatalog.Instance.Effects.TryGetValue(loss.Key, out effect)) puits.Add(effect.Name + " " + loss.Value);
+                }
+            }
+            if (puits.Count > 0) body.Children.Add(Hint("Lignes qui ont perdu des points (puits) : " + string.Join(" · ", puits.ToArray()) + " ; poids perdu en tout : " + ForgeAdvisor.Number(store.LossWeight) + "."));
+
+            // Bilan d'optimisation (optimisation.py) : reussite par rune, conseils suivis.
+            body.Children.Add(Section("Bilan des runes passées (toutes tes sessions)"));
+            Grid bilan = Columns(150, 60, 190, 100);
+            AddRow(bilan, 0, Head("Rune"), Head("Passes"), Head("SC / SN / EC"), Head("Conseillée"));
+            int row = 1, total = 0, followed = 0;
+            lock (store)
+            {
+                foreach (KeyValuePair<int, int[]> entry in store.RuneStats.OrderByDescending(k => k.Value[4]).Take(15))
+                {
+                    ForgeCatalog.Rune rune = ForgeCatalog.Instance.Runes.Find(r => r.Id == entry.Key);
+                    if (rune == null) continue;
+                    int[] v = entry.Value;
+                    double n = Math.Max(1, v[4]);
+                    AddRow(bilan, row++, Cell(ForgeAdvisor.ShortName(rune)), Cell(v[4].ToString()),
+                        Cell(Chances.Percent(v[0] / n) + " / " + Chances.Percent(v[1] / n) + " / " + Chances.Percent(v[2] / n)), Cell(Chances.Percent(v[3] / n)));
+                }
+                foreach (int[] v in store.RuneStats.Values) { total += v[4]; followed += v[3]; }
+            }
+            if (row == 1) body.Children.Add(Hint("Pas encore de rune passée."));
+            else
+            {
+                body.Children.Add(bilan);
+                body.Children.Add(Hint("Conseils suivis : " + Chances.Percent(followed / (double)Math.Max(1, total)) + " des " + total + " runes passées. Registre détaillé : forgemagie-registre.jsonl."));
+            }
+            body.Children.Add(Section("Icônes de runes"));
+            body.Children.Add(Hint(RuneIcons.LearnedSummary()));
+        }
+
+        // ---------- Simuler ----------
+
+        private readonly TextBlock simulation = new TextBlock();
+        private ForgeCatalog.Item simulated;
+
+        private void BuildSimulate(ForgeSession session)
+        {
+            ForgeStore store = watcher.Store;
+            body.Children.Add(Ui.Text("Simulations", 17, true, Ui.ColText));
+            body.Children.Add(Hint("Le conseil est rejoué sur une copie de l'objet : à chaque passe l'issue est tirée avec les chances de la ligne, la loi du "
+                + "puits est appliquée et les pertes tombent sur des lignes tirées au hasard (ligne en over bien plus souvent, PA / PM / PO de base "
+                + "rarement). Estimations, pas des promesses."));
+            simulation.TextWrapping = TextWrapping.Wrap;
+            simulation.Foreground = Ui.Paint(Ui.ColText);
+            simulation.Margin = new Thickness(0, 8, 0, 8);
+            WrapPanel buttons = new WrapPanel();
+            if (session != null && session.Panel != null)
+            {
+                ItemGoal goal;
+                lock (store) goal = store.GoalFor(session.Item != null ? session.Item.Id : 0);
+                ForgePanel panel = ForgeSimulation.Copy(session.Panel);
+                buttons.Children.Add(SimButton("Estimer l'objet en cours", () => ForgeSimulation.Compare(panel, goal, store, session)));
+                buttons.Children.Add(SimButton("Coût jusqu'à l'exo", () => ForgeSimulation.CostToExo(panel, goal, store, session)));
+            }
+            body.Children.Add(buttons);
+
+            body.Children.Add(Section("Objet neuf (catalogue)"));
+            body.Children.Add(Hint("Un objet neuf = chaque ligne tirée au hasard entre son min et son max (jet de craft supposé uniforme, non vérifié), reliquat 0."));
+            TextBox search = Field("", "nom de l'objet");
+            search.Width = 260;
+            search.HorizontalAlignment = HorizontalAlignment.Left;
+            StackPanel results = new StackPanel();
+            search.TextChanged += delegate
+            {
+                results.Children.Clear();
+                string key = ForgeCatalog.LabelKey(search.Text, false);
+                if (key.Length < 3) return;
+                foreach (ForgeCatalog.Item item in ForgeCatalog.Instance.Items.Where(i => ForgeCatalog.LabelKey(i.Name, false).Contains(key)).Take(8))
+                {
+                    ForgeCatalog.Item current = item;
+                    Button pick = Ui.MakeFlat(item.Name + " (niv. " + item.Level + ", " + item.Type + ")", delegate { simulated = current; Run(() => SimulateNew(current)); });
+                    pick.HorizontalAlignment = HorizontalAlignment.Left;
+                    results.Children.Add(pick);
+                }
+            };
+            body.Children.Add(search);
+            body.Children.Add(results);
+            body.Children.Add(simulation);
+        }
+
+        private string SimulateNew(ForgeCatalog.Item item)
+        {
+            ForgeStore store = watcher.Store;
+            ItemGoal goal;
+            lock (store) goal = store.GoalFor(item.Id);
+            return item.Name + " (niv. " + item.Level + ") neuf : " + ForgeSimulation.Text(ForgeSimulation.RunNew(item, goal, store, 40, 300));
+        }
+
+        private Button SimButton(string label, Func<string> work)
+        {
+            Button button = Ui.MakeButton(label, false, delegate { Run(work); });
+            button.Margin = new Thickness(0, 0, 8, 6);
+            return button;
+        }
+
+        // Calcul en tache de fond (quelques secondes au plus) : le panneau reste utilisable.
+        private void Run(Func<string> work)
+        {
+            simulation.Text = "Simulation en cours…";
+            System.Threading.Tasks.Task.Run(delegate
+            {
+                string text;
+                try { text = work(); }
+                catch (Exception ex) { text = "Simulation impossible : " + ex.Message; }
+                Dispatcher.BeginInvoke(new Action(delegate { simulation.Text = text; }));
+            });
         }
 
         // ---------- Elements ----------

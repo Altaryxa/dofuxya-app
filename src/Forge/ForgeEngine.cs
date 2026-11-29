@@ -216,14 +216,40 @@ namespace DofuxyaManager.Forge
             return maxi > 0 ? actuel / maxi : -1;
         }
 
+        // Tranches par defaut (TRANCHES_DEFAUT) : remplissage maximum, critique, succes, echec.
+        public static readonly double[][] FillSlices =
+        {
+            new[] { 0.65, 0.34, 0.54, 0.12 }, new[] { 0.80, 0.23, 0.47, 0.30 }, new[] { 0.90, 0.29, 0.46, 0.25 }, new[] { 9.99, 0.12, 0.29, 0.59 },
+        };
+        public const double ObservationPrior = 30;   // les valeurs par defaut comptent comme 30 passes par tranche
+        public static ForgeStore Observations;       // passes observees (onglet Observation), donnees par l'assistant
+
+        public static int FillSlice(double fill)
+        {
+            for (int i = 0; i < FillSlices.Length; i++) if (fill < FillSlices[i][0]) return i;
+            return FillSlices.Length - 1;
+        }
+
+        public static Chances DefaultSlice(int i) { return new Chances { Critical = FillSlices[i][1], Neutral = FillSlices[i][2], Failure = FillSlices[i][3] }; }
+
+        // Chances d'une passe a la tranche i, affinees par TES passes (melange pondere).
+        public static Chances Slice(int i)
+        {
+            Chances d = DefaultSlice(i);
+            int[] c = null;
+            ForgeStore store = Observations;
+            if (store != null) lock (store) store.ObservedFill.TryGetValue(i, out c);
+            if (c == null) return d;
+            double n = c[0] + c[1] + c[2], tot = n + ObservationPrior;
+            if (n <= 0) return d;
+            return new Chances { Critical = (c[0] + ObservationPrior * d.Critical) / tot, Neutral = (c[1] + ObservationPrior * d.Neutral) / tot, Failure = (c[2] + ObservationPrior * d.Failure) / tot };
+        }
+
         public static Chances? PassChances(ForgePanel panel)
         {
             double r = Fill(panel);
             if (r < 0) return null;
-            if (r < 0.65) return new Chances { Critical = 0.34, Neutral = 0.54, Failure = 0.12 };
-            if (r < 0.80) return new Chances { Critical = 0.23, Neutral = 0.47, Failure = 0.30 };
-            if (r < 0.90) return new Chances { Critical = 0.29, Neutral = 0.46, Failure = 0.25 };
-            return new Chances { Critical = 0.12, Neutral = 0.29, Failure = 0.59 };
+            return Slice(FillSlice(r));
         }
 
         // Exo (PA, PM, PO… absents de l'objet) : seul un succes critique compte ; Ankama annonce au moins 1 %.
@@ -273,6 +299,12 @@ namespace DofuxyaManager.Forge
         [JsonPropertyName("remise_base_forcee")] public bool ForceBaseRestore { get; set; }
         // Memoire de tes reglages par ligne (priorite, marge, source, tampon), reappliquee sur chaque nouvel objet.
         [JsonPropertyName("profil")] public Dictionary<int, LineGoal> Profile { get; set; } = new Dictionary<int, LineGoal>();
+        // Onglet Observation (observation.py) : issues par tranche de remplissage de l'objet [SC, SN, EC] ; lignes qui ont
+        // perdu des points (puits) et poids perdu ; runes passees : [SC, SN, EC, conseillee, passes].
+        [JsonPropertyName("observation")] public Dictionary<int, int[]> ObservedFill { get; set; } = new Dictionary<int, int[]>();
+        [JsonPropertyName("puits")] public Dictionary<int, int> LossLines { get; set; } = new Dictionary<int, int>();
+        [JsonPropertyName("poids_perdu")] public double LossWeight { get; set; }
+        [JsonPropertyName("runes_passees")] public Dictionary<int, int[]> RuneStats { get; set; } = new Dictionary<int, int[]>();
         [JsonPropertyName("prix")] public Dictionary<int, long> Prices { get; set; } = new Dictionary<int, long>();
         [JsonPropertyName("objets")] public Dictionary<int, ItemGoal> Items { get; set; } = new Dictionary<int, ItemGoal>();
         // Place du panneau de l'assistant (pixels WPF), gardee d'une session a l'autre ; 0 = place par defaut.
@@ -342,8 +374,9 @@ namespace DofuxyaManager.Forge
             return Stock.TryGetValue(runeId, out count) ? count : -1;
         }
 
-        // Une passe observee : decompte la rune (si son stock est connu) et apprend l'issue.
-        public void Record(ForgePass pass)
+        // Une passe observee : decompte la rune (si son stock est connu), apprend l'issue (tranche de remplissage, rune, puits)
+        // et l'ecrit au registre (forgemagie-registre.jsonl : une ligne par rune, avec son degre de certitude).
+        public void Record(ForgePass pass, string item)
         {
             if (pass.Rune != null && Stock.ContainsKey(pass.Rune.Id)) Stock[pass.Rune.Id] = Math.Max(0, Stock[pass.Rune.Id] - 1);
             if (pass.Case != null)
@@ -352,7 +385,38 @@ namespace DofuxyaManager.Forge
                 if (!Observed.TryGetValue(pass.Case, out counts)) Observed[pass.Case] = counts = new int[3];
                 counts[(int)pass.Outcome]++;
             }
+            if (pass.FillBefore >= 0)
+            {
+                int t = ForgeModel.FillSlice(pass.FillBefore);
+                int[] counts;
+                if (!ObservedFill.TryGetValue(t, out counts)) ObservedFill[t] = counts = new int[3];
+                counts[(int)pass.Outcome]++;
+            }
+            foreach (KeyValuePair<int, int> loss in pass.Losses)
+            {
+                int n;
+                LossLines.TryGetValue(loss.Key, out n);
+                LossLines[loss.Key] = n + 1;
+            }
+            LossWeight += pass.LossWeight;
+            if (pass.Rune != null)
+            {
+                int[] r;
+                if (!RuneStats.TryGetValue(pass.Rune.Id, out r)) RuneStats[pass.Rune.Id] = r = new int[5];
+                r[(int)pass.Outcome]++;
+                if (pass.Advised != null && pass.Advised.Id == pass.Rune.Id) r[3]++;
+                r[4]++;
+            }
             Save();
+            string certitude = pass.Rune == null ? "inconnue" : !pass.Estimated ? (pass.Detail.Contains("icône") ? "icone" : "lue") : "conseillee";
+            Dictionary<string, object> row = new Dictionary<string, object>
+            {
+                { "heure", pass.At.ToString("yyyy-MM-dd HH:mm:ss") }, { "objet", item }, { "rune", pass.Rune != null ? pass.Rune.Name : null },
+                { "certitude", certitude }, { "issue", pass.Outcome == Outcome.Critical ? "SC" : pass.Outcome == Outcome.Neutral ? "SN" : "EC" },
+                { "conseillee", pass.Advised != null ? pass.Advised.Name : null }, { "reliquat_avant", pass.ReliquatBefore }, { "reliquat_apres", pass.ReliquatAfter },
+                { "remplissage", pass.FillBefore >= 0 ? Math.Round(pass.FillBefore, 3) : (double?)null }, { "detail", pass.Detail },
+            };
+            DataLog.Append("forgemagie-registre.jsonl", JsonSerializer.Serialize(row) + Environment.NewLine);
         }
     }
 
@@ -368,6 +432,10 @@ namespace DofuxyaManager.Forge
         public bool Estimated;
         public Outcome Outcome;
         public string Case;                  // case du modele avant la passe (apprentissage), null si inconnue
+        public double FillBefore = -1;       // remplissage de l'objet avant la passe
+        public ForgeCatalog.Rune Advised;    // rune conseillee avant la passe
+        public readonly Dictionary<int, int> Losses = new Dictionary<int, int>();   // points perdus par ligne
+        public double LossWeight;
         public double? ReliquatBefore, ReliquatAfter;
         public string Detail = "";
     }
@@ -579,7 +647,18 @@ namespace DofuxyaManager.Forge
                 else if (delta < 0) losses.Add(delta + " " + line.Effect.Name);
             }
             if (gains.Count == 0 && losses.Count == 0 && before.Reliquat == after.Reliquat) return null;
-            ForgePass pass = new ForgePass { At = DateTime.Now, ReliquatBefore = before.Reliquat, ReliquatAfter = after.Reliquat };
+            ForgePass pass = new ForgePass { At = DateTime.Now, ReliquatBefore = before.Reliquat, ReliquatAfter = after.Reliquat,
+                FillBefore = ForgeModel.Fill(before), Advised = LastAdvice != null ? LastAdvice.Rune : null };
+            foreach (ForgeLine line in after.Lines)
+            {
+                if (line.Effect == null) continue;
+                ForgeLine old = before.Lines.Find(l => l.Effect != null && l.Effect.Id == line.Effect.Id);
+                if (old != null && line.Value < old.Value)
+                {
+                    pass.Losses[line.Effect.Id] = old.Value - line.Value;
+                    pass.LossWeight += (old.Value - line.Value) * Math.Max(0, line.Effect.Weight);
+                }
+            }
             pass.Detail = string.Join(", ", gains.ToArray()) + (losses.Count > 0 ? (gains.Count > 0 ? " ; " : "") + string.Join(", ", losses.ToArray()) : "");
             if (gains.Count == 1)
             {

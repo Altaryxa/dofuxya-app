@@ -139,8 +139,120 @@ namespace DofuxyaManager.Forge
             return result;
         }
 
-        // Rune reconnue sans ambiguite (ecart faible et nettement plus proche que la suivante), sinon null.
+        // ---------- Icones apprises (icones_apprises.py) ----------
+        // Chaque passe dont la rune est sure fournit l'icone telle que le jeu l'affiche chez toi (au plus 12 par rune).
+        // La reconnaissance apprise ne remplace l'officielle que si elle fait MIEUX sur tes passes sures (au moins 30
+        // comparaisons, +5 points de bonnes reponses).
+        private sealed class Learned
+        {
+            public Dictionary<int, List<float[]>> Icons { get; set; } = new Dictionary<int, List<float[]>>();
+            public int Comparisons { get; set; }
+            public int OfficialRight { get; set; }
+            public int LearnedRight { get; set; }
+        }
+
+        private static Learned learned;
+        private static string LearnedPath { get { return Path.Combine(AppPaths.DataFolder, "forgemagie-icones.json"); } }
+
+        private static Learned LearnedIcons()
+        {
+            lock (gate)
+            {
+                if (learned != null) return learned;
+                try
+                {
+                    if (File.Exists(LearnedPath)) learned = System.Text.Json.JsonSerializer.Deserialize<Learned>(File.ReadAllText(LearnedPath));
+                }
+                catch (Exception)
+                {
+                }
+                return learned ?? (learned = new Learned());
+            }
+        }
+
+        public static string LearnedSummary()
+        {
+            Learned l = LearnedIcons();
+            int icons = 0;
+            foreach (List<float[]> v in l.Icons.Values) icons += v.Count;
+            return icons + " icône(s) apprise(s) pour " + l.Icons.Count + " rune(s) ; sur " + l.Comparisons + " passes sûres : officielles justes "
+                + l.OfficialRight + ", apprises justes " + l.LearnedRight + (Trusted() ? " : les apprises sont utilisées." : " : les officielles restent utilisées.");
+        }
+
+        private static bool Trusted()
+        {
+            Learned l = LearnedIcons();
+            return l.Comparisons >= 30 && l.LearnedRight * 100 >= l.OfficialRight * 100 + 5 * l.Comparisons;
+        }
+
+        private static float[] Vector(Bitmap window, Rectangle box)
+        {
+            byte[] px;
+            using (Bitmap crop = window.Clone(Rectangle.Intersect(box, new Rectangle(0, 0, window.Width, window.Height)), PixelFormat.Format32bppArgb))
+            using (Bitmap small = Resize(crop, Size)) px = Pixels(small);
+            float[] v = new float[Size * Size * 3];
+            for (int i = 0; i < Size * Size; i++) for (int c = 0; c < 3; c++) v[i * 3 + c] = px[i * 4 + c];
+            return v;
+        }
+
+        private static ForgeCatalog.Rune MatchLearned(float[] v, ICollection<int> allowed)
+        {
+            Learned l = LearnedIcons();
+            ForgeCatalog.Rune best = null;
+            double bestScore = double.MaxValue, second = double.MaxValue;
+            foreach (KeyValuePair<int, List<float[]>> entry in l.Icons)
+            {
+                if (allowed != null && !allowed.Contains(entry.Key)) continue;
+                double score = double.MaxValue;
+                foreach (float[] icon in entry.Value)
+                {
+                    double sum = 0;
+                    for (int i = 0; i < v.Length; i++) sum += Math.Abs(v[i] - icon[i]);
+                    score = Math.Min(score, sum / v.Length);
+                }
+                ForgeCatalog.Rune rune = ForgeCatalog.Instance.Runes.Find(r => r.Id == entry.Key);
+                if (rune == null) continue;
+                if (score < bestScore) { second = bestScore; bestScore = score; best = rune; }
+                else if (score < second) second = score;
+            }
+            if (best == null || bestScore > 30 || second - bestScore < 5) return null;
+            return best;
+        }
+
+        // Passe a rune sure : chaque methode a-t-elle trouve la bonne rune ? Puis l'icone est gardee.
+        public static void Learn(Bitmap window, Rectangle box, ForgeCatalog.Rune rune, ICollection<int> allowed)
+        {
+            float[] v = Vector(window, box);
+            string detail;
+            ForgeCatalog.Rune official = IdentifyOfficial(window, box, allowed, out detail);
+            ForgeCatalog.Rune mine = MatchLearned(v, allowed);
+            Learned l = LearnedIcons();
+            lock (gate)
+            {
+                l.Comparisons++;
+                if (official != null && official.Id == rune.Id) l.OfficialRight++;
+                if (mine != null && mine.Id == rune.Id) l.LearnedRight++;
+                List<float[]> list;
+                if (!l.Icons.TryGetValue(rune.Id, out list)) l.Icons[rune.Id] = list = new List<float[]>();
+                bool duplicate = list.Exists(icon => { double s = 0; for (int i = 0; i < v.Length; i++) s += Math.Abs(v[i] - icon[i]); return s / v.Length < 3; });
+                if (!duplicate && list.Count < 12) list.Add(v);
+                try { File.WriteAllText(LearnedPath, System.Text.Json.JsonSerializer.Serialize(l)); } catch (Exception) { }
+            }
+        }
+
+        // Rune reconnue : icones apprises si elles ont fait leurs preuves, sinon icones officielles.
         public static ForgeCatalog.Rune Identify(Bitmap window, Rectangle box, ICollection<int> allowed, out string detail)
+        {
+            if (Trusted() && box.Width >= 6)
+            {
+                ForgeCatalog.Rune mine = MatchLearned(Vector(window, box), allowed);
+                if (mine != null) { detail = "icône apprise : " + mine.Name; return mine; }
+            }
+            return IdentifyOfficial(window, box, allowed, out detail);
+        }
+
+        // Rune reconnue sans ambiguite (ecart faible et nettement plus proche que la suivante), sinon null.
+        private static ForgeCatalog.Rune IdentifyOfficial(Bitmap window, Rectangle box, ICollection<int> allowed, out string detail)
         {
             List<KeyValuePair<ForgeCatalog.Rune, double>> ranked = Rank(window, box, allowed);
             detail = ranked.Count == 0 ? "aucune icône" : string.Join(", ", ranked.GetRange(0, Math.Min(3, ranked.Count)).ConvertAll(k => k.Key.Name + " " + k.Value.ToString("0")).ToArray());

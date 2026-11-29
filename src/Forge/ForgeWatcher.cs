@@ -24,7 +24,7 @@ namespace DofuxyaManager.Forge
     // La fenetre du jeu est capturee elle-meme (pas l'ecran) : la fenetre transparente de l'assistant n'y figure pas.
     internal sealed class ForgeWatcher
     {
-        public readonly ForgeStore Store = ForgeStore.Load();
+        public readonly ForgeStore Store = ForgeModel.Observations = ForgeStore.Load();
         public volatile ForgeSession Session;
         public volatile bool Visible;
         // Fenetre Dofus au premier plan, donnee par l'interface (Zero : aucune). L'interface recoit les etats par Changed.
@@ -54,6 +54,18 @@ namespace DofuxyaManager.Forge
         [System.Runtime.InteropServices.DllImport("user32.dll")]
         private static extern bool ScreenToClient(IntPtr hWnd, ref POINT point);
         private DateTime lastFull = DateTime.MinValue;
+
+        // « Nouvel exemplaire » : meme objet, nouvelle session (bilan de la precedente archive).
+        public void NewCopy()
+        {
+            ForgeSession old = Session;
+            if (old == null) return;
+            Archive(old);
+            ForgeSession fresh = new ForgeSession { Item = old.Item, ItemLabel = old.ItemLabel };
+            if (old.Panel != null) fresh.Commit(old.Panel);
+            Session = fresh;
+            Journal("--- nouvel exemplaire : " + fresh.ItemLabel);
+        }
 
         public void Start()
         {
@@ -211,7 +223,14 @@ namespace DofuxyaManager.Forge
             ForgePass pass = Session.Commit(panel, identify);
             if (pass != null)
             {
-                lock (Store) Store.Record(pass);
+                lock (Store) Store.Record(pass, Session.ItemLabel);
+                // Passe dont la rune est SURE (un gain d'une taille de rune qui existe) : son icone, telle que le jeu l'affiche
+                // chez toi, est apprise (icones_apprises).
+                if (image != null && layout != null && !pass.Estimated && pass.Rune != null && pass.Outcome != Outcome.Failure)
+                {
+                    Rectangle box = RuneIcons.LastIcon(image, layout.History, layout.H);
+                    if (!box.IsEmpty) RuneIcons.Learn(image, box, pass.Rune, RuneIcons.AllowedFor(panel));
+                }
                 Journal(pass.Outcome + " " + (pass.Rune != null ? pass.Rune.Name : "?") + (pass.Estimated ? " (estimée)" : "")
                     + " : " + pass.Detail + " · reliquat " + pass.ReliquatBefore + " -> " + pass.ReliquatAfter);
             }

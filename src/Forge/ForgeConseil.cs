@@ -556,13 +556,14 @@ namespace DofuxyaManager.Forge
 
         // ---------- Point d'entree ----------
 
-        public static Advice Advise(ForgePanel panel, ItemGoal goal, ForgeStore store, ForgeSession session = null)
+        // plan : faux pour les simulations (le plan n'y sert pas et coute 16 conseils de plus).
+        public static Advice Advise(ForgePanel panel, ItemGoal goal, ForgeStore store, ForgeSession session = null, bool plan = true)
         {
             Advice c = Conseiller(panel, goal, store, session, new HashSet<int>());
             c = ReporterMalus(c, panel, goal, store, session);
             if (store.Strategy == "optimisee") Optimise(c, panel, goal, store, session);
             Finish(c, panel, goal, store, session);
-            if (c.Status == "en_cours" && c.Rune != null && c.Phase == "") MakePlan(c, panel, goal, store, session);
+            if (plan && c.Status == "en_cours" && c.Rune != null && c.Phase == "") MakePlan(c, panel, goal, store, session);
             return c;
         }
 

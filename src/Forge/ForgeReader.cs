@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.Globalization;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -41,6 +42,7 @@ namespace DofuxyaManager.Forge
         public ForgeCatalog.Effect Effect;
         public int Amount;           // valeur signee (-3, 1…) ; 0 pour une rangee de reliquat
         public int Reliquat;         // +1 « + reliquat », -1 « - reliquat », 0 sinon
+        public bool Incomplete;      // effet dont le nombre n'a pas ete lu (coop : « -i Dommage ») : jamais devine
 
         public override string ToString()
         {
@@ -57,6 +59,7 @@ namespace DofuxyaManager.Forge
         public readonly List<ForgeLine> Lines = new List<ForgeLine>();
         public readonly List<HistoryRow> History = new List<HistoryRow>();
         public bool EmptyHistory;            // « Il n'y a pas d'historique actuellement. »
+        public bool Coop;                    // atelier en cooperation (cooperation.py)
         public Rectangle Table;              // zone du tableau (fenetre)
         public readonly List<string> Warnings = new List<string>();
     }
@@ -83,6 +86,7 @@ namespace DofuxyaManager.Forge
             public float PaX, Step, H, U;
             public Rectangle Table, History, ReliquatZone, Values;
             public Rectangle Chat;           // derniere ligne du chat (messages du jeu sur la forgemagie)
+            public bool Coop;                // fenetre de forgemagie en cooperation (« CLIENT »)
             public string Profession = "";
             public Size Client;
             internal List<Anchor> Words;
@@ -120,7 +124,15 @@ namespace DofuxyaManager.Forge
             Anchor job = words.Find(delegate(Anchor a) { return a.Text.Length > 5 && a.Text == a.Text.ToUpperInvariant()
                 && (a.Text.EndsWith("MAGE") || a.Text.EndsWith("MAGIE")) && Math.Abs(a.Box.X - min.Box.X + u * 0.42f) < u * 0.2f; });
             if (job != null) layout.Profession = job.Text;
-            Anchor clear = words.Find(delegate(Anchor a) { return a.Text == "VIDER"; });
+            // Pied de l'historique : « VIDER L'HISTORIQUE », et en cooperation « Sac d'ingrédients » et « Paiement » (cooperation.py :
+            // on coupe la zone au-dessus du pied, texte ET image).
+            Anchor clear = null;
+            foreach (Anchor a in words)
+            {
+                bool pied = a.Text == "VIDER" || a.Text.StartsWith("Sac", StringComparison.Ordinal) || a.Text.StartsWith("Paiement", StringComparison.Ordinal);
+                if (pied && a.Box.Y > min.Box.Y && a.Box.Right < min.Box.X && (clear == null || a.Box.Y < clear.Box.Y)) clear = a;
+            }
+            layout.Coop = words.Exists(delegate(Anchor a) { return a.Text == "CLIENT"; });
 
             // Tableau : sous l'en-tete, de « Min » a la colonne Ra.
             int top = (int)(min.Box.Bottom + h * 0.4f);
@@ -178,10 +190,10 @@ namespace DofuxyaManager.Forge
 
         public static ForgePanel Read(Bitmap window, Layout layout)
         {
-            ForgePanel panel = new ForgePanel { Profession = layout.Profession, Table = layout.Table };
+            ForgePanel panel = new ForgePanel { Profession = layout.Profession, Table = layout.Table, Coop = layout.Coop };
             ReadTable(window, layout, panel);
             ReadHistory(window, layout.History, panel);
-            panel.Reliquat = ReadReliquat(window, layout.Words);
+            panel.Reliquat = layout.Coop ? ReadReliquatCoop(window, layout) : ReadReliquat(window, layout.Words);
             if (panel.Reliquat == null) panel.Warnings.Add("reliquat non lu");
             return panel;
         }
@@ -378,7 +390,10 @@ namespace DofuxyaManager.Forge
         // ---------- Historique ----------
 
         private static readonly Regex HistoryEffect = new Regex(@"^[^\d+-]{0,3}([+-]?\s*\d{1,4})\s*(%?)\s*([A-Za-zÀ-ÿ][A-Za-zÀ-ÿ' ]{1,40})$");
-        private static readonly Regex HistoryReliquat = new Regex(@"^[^+-]{0,3}([+-])\s*reliquat", RegexOptions.IgnoreCase);
+        // reliquat : variantes vues en coop (« relquat », « relqugt », « rellguat », « reliquq1 »).
+        private static readonly Regex HistoryReliquat = new Regex(@"^[^+-]{0,3}([+-])\s*r[eé]l{1,2}[il1]{0,2}[qg][a-z1]{1,4}\b", RegexOptions.IgnoreCase);
+        // Perte dont le chiffre est perdu : « -i Dommoge Terre », « w-i Tacle » (le « -1 » devenu lettre).
+        private static readonly Regex NoDigit = new Regex(@"^[^\d]{0,3}?[+\-−–]\s*[ilI|!]?\s*(%)?\s*([A-Za-zÀ-ÿ][A-Za-zÀ-ÿ' ]{2,})$");
 
         private static void ReadHistory(Bitmap window, Rectangle area, ForgePanel panel)
         {
@@ -414,6 +429,14 @@ namespace DofuxyaManager.Forge
                 {
                     row.Amount = Int(effect.Groups[1].Value.Replace(" ", ""));
                     row.Effect = catalog.FindEffect(effect.Groups[3].Value.Trim(), effect.Groups[2].Value == "%");
+                }
+                else if (NoDigit.IsMatch(text) && !Regex.IsMatch(text, @"\d"))
+                {
+                    // Effet reconnu mais nombre perdu : la passe est incomplete, aucun chiffre n'est invente.
+                    Match nd = NoDigit.Match(text);
+                    row.Effect = catalog.FindEffect(nd.Groups[2].Value.Trim(), nd.Groups[1].Value == "%");
+                    if (row.Effect == null) continue;
+                    row.Incomplete = true;
                 }
                 else
                 {
@@ -527,6 +550,27 @@ namespace DofuxyaManager.Forge
 
         // Reliquat lu par PP-OCRv5 sur la seule zone « reliquat : 2,6 » (lecture rapide).
         private static readonly Regex ReliquatEnd = new Regex(@"(\d{1,4}(?:[.,]\d{1,2})?)\s*$");
+        private static readonly Regex ReliquatLabel = new Regex(@"r[eé]l{1,2}[il1]{0,2}[qg][a-z1]{1,4}", RegexOptions.IgnoreCase);
+
+        // Coop : le chiffre du reliquat est souvent colle aux cases de runes (« reliquat : CLIENT »). Relecture de la zone a
+        // trois agrandissements : le nombre n'est garde que si au moins deux lectures donnent exactement le meme et qu'aucune
+        // ne dit autre chose (cooperation.relire_reliquat) ; sinon le reliquat reste inconnu.
+        private static double? ReadReliquatCoop(Bitmap window, Layout layout)
+        {
+            PaddleOcr engine = ScreenReader.PaddleEngine();
+            if (engine == null || layout.ReliquatZone.Width < 10) return ReadReliquat(window, layout.Words);
+            List<double> reads = new List<double>();
+            using (Bitmap crop = window.Clone(layout.ReliquatZone, PixelFormat.Format24bppRgb))
+            {
+                foreach (int side in new[] { 240, 320, 480 })
+                {
+                    double? v = ReliquatFrom(engine.Read(crop, side));
+                    if (v.HasValue) reads.Add(v.Value);
+                }
+            }
+            if (reads.Count < 2 || reads.Distinct().Count() != 1) return null;
+            return reads[0];
+        }
 
         private static double? ReadReliquatZone(Bitmap window, Rectangle zone)
         {
@@ -546,9 +590,9 @@ namespace DofuxyaManager.Forge
                 if (line.Score >= 0.75) text.Append(line.Text).Append(' ');
             }
             string all = text.ToString().Trim();
-            int at = all.IndexOf("reliquat", StringComparison.OrdinalIgnoreCase);
-            if (at < 0) return null;
-            Match m = ReliquatEnd.Match(all.Substring(at + 8).Trim(' ', ':', '.'));
+            Match label = ReliquatLabel.Match(all);
+            if (!label.Success) return null;
+            Match m = ReliquatEnd.Match(all.Substring(label.Index + label.Length).Trim(' ', ':', '.').Replace("CLIENT", "").Trim());
             if (!m.Success) return null;
             return double.Parse(m.Groups[1].Value.Replace(',', '.'), CultureInfo.InvariantCulture);
         }
@@ -610,6 +654,18 @@ namespace DofuxyaManager.Forge
             if (advice.Reason.Length > 0) report.AppendLine("  " + advice.Reason);
             foreach (string w in advice.Warnings) report.AppendLine("  ⚠ " + w);
             if (advice.Plan.Count > 0) report.AppendLine("  plan : " + string.Join(", ", advice.Plan.ToArray()) + " · ≈ " + Math.Ceiling(advice.PlanPasses) + " passes");
+            clock.Restart();
+            report.AppendLine();
+            report.AppendLine("SIMULATION : " + ForgeSimulation.Compare(panel, new ItemGoal(), new ForgeStore(), session) + " (" + clock.ElapsedMilliseconds + " ms)");
+            if (session.Item != null)
+            {
+                clock.Restart();
+                report.AppendLine("OBJET NEUF : " + ForgeSimulation.Text(ForgeSimulation.RunNew(session.Item, new ItemGoal(), new ForgeStore(), 30, 300)) + " (" + clock.ElapsedMilliseconds + " ms)");
+                clock.Restart();
+                ItemGoal exo = new ItemGoal();
+                exo.ExoList.Add(111);
+                report.AppendLine("COÛT JUSQU'À L'EXO PA : " + ForgeSimulation.CostToExo(panel, exo, new ForgeStore(), session) + " (" + clock.ElapsedMilliseconds + " ms)");
+            }
             System.IO.File.WriteAllText(args[1], report.ToString(), Encoding.UTF8);
         }
 
