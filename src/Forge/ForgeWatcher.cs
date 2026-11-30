@@ -172,7 +172,9 @@ namespace DofuxyaManager.Forge
                     {
                         previous = signature;
                         // Souris sur une rune : la bulle d'info du jeu masque le tableau, l'atelier reste ouvert.
-                        if (hoverKey >= 0 || ++misses < 8) return 150;
+                        // Pas indefiniment : l'atelier ferme (Echap) avec la souris restee sur une case serait tenu
+                        // pour ouvert et l'encadrement resterait. Rouvert, il est repere a nouveau.
+                        if (++misses < (hoverKey >= 0 ? 24 : 8)) return 150;
                         misses = 0;
                         layout = null;
                         Hide(hWnd);

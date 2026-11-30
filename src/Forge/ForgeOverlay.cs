@@ -76,6 +76,16 @@ namespace DofuxyaManager.Forge
             if (!newState.Busy) Draw();
         }
 
+        // Assistant arrete (option decochee, lecture d'ecran coupee) : oublie l'atelier, sinon le suivi regulier
+        // remontrerait l'encadrement du dernier etat connu.
+        public void Clear()
+        {
+            state = null;
+            game = IntPtr.Zero;
+            canvas.Children.Clear();
+            Hide();
+        }
+
         // Suit la fenetre du jeu ; cachee si le jeu n'est plus au premier plan (appele regulierement).
         public void Follow()
         {

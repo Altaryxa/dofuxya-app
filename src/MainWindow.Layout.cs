@@ -154,7 +154,10 @@ namespace DofuxyaManager
             tabPages[0] = BuildTeamPage();
             tabPages[1] = BuildShortcutsPage();
             tabPages[2] = BuildOptionsPage();
-            for (int i = 0; i < tabPages.Length; i++) pages.Children.Add(tabPages[i]);
+            // Seul l'onglet Equipe (8 lignes) donne la hauteur de la fenetre : les autres, meme caches, la
+            // feraient grandir et la liste des persos flotterait au milieu d'un vide. Ils defilent dans cette hauteur.
+            pages.Children.Add(tabPages[0]);
+            for (int i = 1; i < tabPages.Length; i++) pages.Children.Add(new NoHeight { Child = tabPages[i] });
             root.Children.Add(pages);
             SelectTab(0);
 
@@ -291,6 +294,23 @@ namespace DofuxyaManager
             {
                 updateText.Text = "Version " + Version + " · mise à jour : " + Updater.State;
             }
+        }
+    }
+
+    // Conteneur qui ne demande aucune hauteur : son contenu prend celle que la fenetre lui donne.
+    internal sealed class NoHeight : System.Windows.Controls.Decorator
+    {
+        protected override Size MeasureOverride(Size constraint)
+        {
+            if (Child == null) return new Size();
+            Child.Measure(new Size(constraint.Width, 0));
+            return new Size(Child.DesiredSize.Width, 0);
+        }
+
+        protected override Size ArrangeOverride(Size arrangeSize)
+        {
+            if (Child != null) Child.Arrange(new Rect(arrangeSize));
+            return arrangeSize;
         }
     }
 }

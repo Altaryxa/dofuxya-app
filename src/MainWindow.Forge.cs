@@ -17,7 +17,7 @@ namespace DofuxyaManager
         // l'arrete selon le reglage, et fait suivre la fenetre transparente.
         private void TickForge(GameWindow window)
         {
-            if (!settings.ForgeAssistant)
+            if (!settings.ForgeAssistant || !settings.ScreenReading)
             {
                 forgeWatcher.Stop();
                 forgeWatcher.Target = IntPtr.Zero;
@@ -37,7 +37,7 @@ namespace DofuxyaManager
         // Fil de l'interface, apres chaque lecture de l'atelier.
         private void ShowForge(ForgeState state)
         {
-            if (!settings.ForgeAssistant) { HideForge(); return; }
+            if (!settings.ForgeAssistant || !settings.ScreenReading) { HideForge(); return; }
             if (forgeOverlay == null) forgeOverlay = new ForgeOverlay();
             forgeOverlay.Show(state);
             if (state.NewPass != null)
@@ -61,7 +61,7 @@ namespace DofuxyaManager
 
         private void HideForge()
         {
-            if (forgeOverlay != null) forgeOverlay.Hide();
+            if (forgeOverlay != null) forgeOverlay.Clear();
             if (forgeWindow != null) forgeWindow.Atelier(false, IntPtr.Zero);
         }
 

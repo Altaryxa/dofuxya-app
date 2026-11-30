@@ -45,7 +45,11 @@ namespace DofuxyaManager
         // et d'une fenetre en arriere-plan de temps en temps, en priorite basse pour laisser la main au jeu.
         private void AutoRead()
         {
-            if (!settings.ScreenReading) return;
+            if (!settings.ScreenReading)
+            {
+                TickForge(null);   // l'assistant s'arrete avec la lecture d'ecran
+                return;
+            }
             GameWindow window = FindWindow(Native.GetForegroundWindow());
             if (window != null && (!window.IsNamed || window.IsRetro)) window = null;
             TickForge(window);
