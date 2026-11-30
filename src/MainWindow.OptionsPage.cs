@@ -119,18 +119,21 @@ namespace DofuxyaManager
                     UpdateStatus();
                 }));
 
-            updateText = MakeHint("");
-            page.Children.Add(updateText);
-
-            page.Children.Add(MakeSectionTitle("Aide"));
-            WrapPanel tools = new WrapPanel();
+            // Etat de la mise a jour et « A propos » sur la meme ligne : toute la page tient dans la fenetre.
+            DockPanel about = new DockPanel();
             Button aboutButton = Ui.MakeButton("À propos", false, ShowAbout);
-            aboutButton.Margin = new Thickness(0, 0, 8, 8);
-            tools.Children.Add(aboutButton);
-            page.Children.Add(tools);
-            // La fenetre a une hauteur fixe : la page defile si elle est plus haute.
+            aboutButton.Margin = new Thickness(12, 0, 0, 0);
+            aboutButton.VerticalAlignment = VerticalAlignment.Center;
+            DockPanel.SetDock(aboutButton, Dock.Right);
+            about.Children.Add(aboutButton);
+            updateText = MakeHint("");
+            updateText.Margin = new Thickness(0);
+            updateText.VerticalAlignment = VerticalAlignment.Center;
+            about.Children.Add(updateText);
+            page.Children.Add(about);
+            // La fenetre a la hauteur de l'onglet Equipe : la page y tient, sans defilement.
             ScrollViewer scroll = new ScrollViewer();
-            scroll.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
+            scroll.VerticalScrollBarVisibility = ScrollBarVisibility.Disabled;
             scroll.Content = page;
             return scroll;
         }

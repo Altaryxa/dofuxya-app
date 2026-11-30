@@ -94,9 +94,9 @@ namespace DofuxyaManager
                     SyncKeyboard(true);
                     UpdateStatus();
                 }, "Coché, les touches restent libres dans tes autres logiciels. Décoché, elles marchent partout."));
-            // La fenetre a une hauteur fixe : la page defile si elle est plus haute.
+            // La fenetre a la hauteur de l'onglet Equipe : la page y tient, sans defilement.
             ScrollViewer scroll = new ScrollViewer();
-            scroll.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
+            scroll.VerticalScrollBarVisibility = ScrollBarVisibility.Disabled;
             scroll.Content = page;
             return scroll;
         }
