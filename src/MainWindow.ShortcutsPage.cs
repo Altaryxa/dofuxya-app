@@ -71,9 +71,23 @@ namespace DofuxyaManager
             leaderButton.Click += delegate { OpenLeaderMenu(); };
             page.Children.Add(MakeSettingRow("Personnage principal", leaderButton));
 
+            closeAllButton = Ui.MakeField(settings.CloseAll.ToString(), null);
+            closeAllButton.Click += delegate
+            {
+                StartCapture(closeAllButton, delegate(Hotkey hotkey)
+                {
+                    settings.CloseAll = hotkey;
+                    settings.Save();
+                });
+            };
+            Ui.SetTip(closeAllButton, "Ferme d'un coup toutes les fenêtres Dofus. Choisis plutôt une combinaison "
+                + "(Ctrl+Maj+…) pour ne pas la déclencher par mégarde.");
+            page.Children.Add(MakeSettingRow("Fermer toutes les fenêtres", closeAllButton));
+
             page.Children.Add(MakeSectionTitle("Roue des persos",
-                "Dans Dofus, maintiens cette touche et fais un clic droit : la roue s'ouvre au curseur. Un clic "
-                + "gauche sur un personnage passe sur sa fenêtre.\n\nRetour arrière ou Suppr désactive la roue."));
+                "Dans Dofus, maintiens cette touche et fais un clic droit : la roue s'ouvre au curseur. Relâche la "
+                + "touche sur un personnage (ou clique dessus) pour passer sur sa fenêtre ; relâchée au centre, la "
+                + "roue se ferme sans rien faire. Le personnage déjà devant est teinté en vert.\n\nRetour arrière ou Suppr désactive la roue."));
             wheelKeyButton = Ui.MakeField(settings.WheelKey.ToString(), null);
             wheelKeyButton.Click += delegate
             {

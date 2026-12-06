@@ -5,20 +5,24 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Shapes;
 using System.Windows.Threading;
 
 namespace DofuxyaManager
 {
     // Roue des persos : s'ouvre au curseur (touche maintenue, Maj par defaut, + clic droit dans Dofus). Une part par perso,
-    // dans l'ordre du tour ; un clic sur une part amene sa fenetre au premier plan.
+    // dans l'ordre du tour ; relacher la touche sur une part (ou cliquer dessus) amene sa fenetre au
+    // premier plan. La part du perso deja devant est reperee.
     // La roue ne prend jamais le focus : le jeu reste la fenetre active jusqu'au choix.
     internal class PersoWheel : Window
     {
-        public const double Size = 340;
+        // Un peu de marge autour du disque : la part survolee grossit sans etre coupee.
+        public const double Size = 360;
         private const double Center = Size / 2;
         private const double Outer = 169;
         private const double Inner = 32;
+        private const double HoverScale = 1.05;
 
         private const int GWL_EXSTYLE = -20;
         private const int WS_EX_TOOLWINDOW = 0x00000080;
@@ -33,6 +37,8 @@ namespace DofuxyaManager
         private readonly ImageSource logo;
         private List<GameWindow> persos = new List<GameWindow>();
         private int hover = -1;
+        private int active = -1;          // part du perso deja au premier plan (-1 si aucun)
+        private double scale = 1;         // pixels de l'ecran par unite WPF
         private uint holdKey;
         // Centre et rayon en pixels de l'ecran, pour savoir si un clic tombe dans la roue.
         private double centerX;
@@ -64,20 +70,30 @@ namespace DofuxyaManager
             canvas.Width = Size;
             canvas.Height = Size;
             canvas.Background = Brushes.Transparent;
+            canvas.RenderTransformOrigin = new Point(0.5, 0.5);
+            canvas.RenderTransform = new ScaleTransform(1, 1);
             canvas.MouseMove += delegate(object sender, MouseEventArgs e) { SetHover(PartAt(e.GetPosition(canvas))); };
             canvas.MouseLeave += delegate { SetHover(-1); };
             canvas.MouseLeftButtonDown += OnClick;
             Content = canvas;
 
-            // Fermeture : touche relachee, Echap, ou le jeu n'est plus au premier plan.
-            watch.Interval = TimeSpan.FromMilliseconds(40);
+            // Touche relachee : choix de la part sous le curseur (rien au centre ou hors de la roue).
+            // Echap, ou le jeu qui n'est plus au premier plan : fermeture sans choix.
+            watch.Interval = TimeSpan.FromMilliseconds(30);
             watch.Tick += delegate
             {
-                if (!MouseHook.IsKeyDown(holdKey) || MouseHook.IsKeyDown(MouseHook.VK_ESCAPE)
-                    || (stillValid != null && !stillValid()))
+                if (MouseHook.IsKeyDown(MouseHook.VK_ESCAPE) || (stillValid != null && !stillValid()))
                 {
                     CloseWheel();
+                    return;
                 }
+                int under = PartUnderCursor();
+                if (MouseHook.IsKeyDown(holdKey))
+                {
+                    SetHover(under);
+                    return;
+                }
+                Choose(under);
             };
 
             SourceInitialized += delegate
@@ -96,10 +112,18 @@ namespace DofuxyaManager
 
         // Ouvre la roue centree sur un point de l'ecran (pixels), avec "scale" pixels par unite WPF.
         // "key" est la touche maintenue : la relacher ferme la roue.
-        public void Open(List<GameWindow> list, IconLibrary icons, int x, int y, double scale, uint key)
+        // "current" est la fenetre deja au premier plan : sa part est reperee.
+        public void Open(List<GameWindow> list, IconLibrary icons, int x, int y, double scale, uint key,
+            IntPtr current)
         {
             persos = list;
             holdKey = key;
+            this.scale = scale;
+            active = -1;
+            for (int i = 0; i < list.Count; i++)
+            {
+                if (list[i].Handle == current) active = i;
+            }
             Build(icons);
 
             radiusPx = Center * scale;
@@ -111,7 +135,22 @@ namespace DofuxyaManager
 
             if (!IsVisible) Show();
             IsOpen = true;
+            PlayOpening();
             watch.Start();
+        }
+
+        // Ouverture : leger zoom et fondu.
+        private void PlayOpening()
+        {
+            Duration duration = new Duration(TimeSpan.FromMilliseconds(130));
+            CubicEase ease = new CubicEase();
+            ease.EasingMode = EasingMode.EaseOut;
+            DoubleAnimation grow = new DoubleAnimation(0.82, 1, duration);
+            grow.EasingFunction = ease;
+            ScaleTransform zoom = (ScaleTransform)canvas.RenderTransform;
+            zoom.BeginAnimation(ScaleTransform.ScaleXProperty, grow);
+            zoom.BeginAnimation(ScaleTransform.ScaleYProperty, grow);
+            canvas.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, duration));
         }
 
         public void CloseWheel()
@@ -144,23 +183,25 @@ namespace DofuxyaManager
                 double from = -90 - span / 2 + i * span;
                 Path part = new Path();
                 part.Data = Slice(from, from + span);
-                part.Fill = Ui.Paint(Ui.ColRow);
+                part.Fill = Ui.Paint(RestFill(i));
                 part.Stroke = Ui.Paint(Ui.ColWheelLine);
                 part.StrokeThickness = 2;
                 part.StrokeLineJoin = PenLineJoin.Round;
                 part.IsHitTestVisible = false;
+                part.RenderTransformOrigin = new Point(0.5, 0.5);
+                part.RenderTransform = new ScaleTransform(1, 1);
                 canvas.Children.Add(part);
                 parts.Add(part);
             }
 
             Ellipse ring = new Ellipse();
-            ring.Width = Size - 2;
-            ring.Height = Size - 2;
+            ring.Width = Outer * 2;
+            ring.Height = Outer * 2;
             ring.Stroke = Ui.Paint(Ui.ColWheelLine);
             ring.StrokeThickness = 3;
             ring.IsHitTestVisible = false;
-            Canvas.SetLeft(ring, 1);
-            Canvas.SetTop(ring, 1);
+            Canvas.SetLeft(ring, Center - Outer);
+            Canvas.SetTop(ring, Center - Outer);
             canvas.Children.Add(ring);
 
             for (int i = 0; i < count; i++)
@@ -176,6 +217,7 @@ namespace DofuxyaManager
                 label.Height = 54;
                 label.IsHitTestVisible = false;
                 label.VerticalAlignment = VerticalAlignment.Center;
+                Panel.SetZIndex(label, 2);
 
                 ImageSource icon = icons.GetPreview(window.IconKey);
                 if (icon != null)
@@ -195,7 +237,7 @@ namespace DofuxyaManager
                     initials.HorizontalAlignment = HorizontalAlignment.Center;
                     label.Children.Add(initials);
                 }
-                TextBlock name = Ui.Text(window.Name, 12, true, Ui.ColText);
+                TextBlock name = Ui.Text(window.Name, 12, true, RestInk(i));
                 name.HorizontalAlignment = HorizontalAlignment.Center;
                 name.TextTrimming = TextTrimming.CharacterEllipsis;
                 name.MaxWidth = 88;
@@ -215,6 +257,7 @@ namespace DofuxyaManager
             hub.Stroke = Ui.Paint(Ui.ColWheelLine);
             hub.StrokeThickness = 3;
             hub.IsHitTestVisible = false;
+            Panel.SetZIndex(hub, 2);
             Canvas.SetLeft(hub, Center - Inner - 2);
             Canvas.SetTop(hub, Center - Inner - 2);
             canvas.Children.Add(hub);
@@ -226,6 +269,7 @@ namespace DofuxyaManager
                 mark.Width = 36;
                 mark.Height = 36;
                 mark.IsHitTestVisible = false;
+                Panel.SetZIndex(mark, 2);
                 RenderOptions.SetBitmapScalingMode(mark, BitmapScalingMode.HighQuality);
                 Canvas.SetLeft(mark, Center - 18);
                 Canvas.SetTop(mark, Center - 18);
@@ -270,27 +314,67 @@ namespace DofuxyaManager
             return Math.Min(persos.Count - 1, (int)(fromTop / span));
         }
 
+        // Part sous le curseur, lue a l'ecran : la roue ne recoit pas toujours les mouvements de la
+        // souris (elle ne prend jamais le focus).
+        private int PartUnderCursor()
+        {
+            int x, y;
+            if (!Native.GetCursorPos(out x, out y)) return hover;
+            return PartAt(new Point((x - centerX) / scale + Center, (y - centerY) / scale + Center));
+        }
+
+        // Couleurs d'une part au repos : celle du perso deja devant est teintee, son nom en vert.
+        private string RestFill(int index)
+        {
+            return index == active ? Ui.ColRowActive : Ui.ColRow;
+        }
+
+        private string RestInk(int index)
+        {
+            return index == active ? Ui.ColAccent : Ui.ColText;
+        }
+
         private void SetHover(int index)
         {
             if (index == hover) return;
             if (hover >= 0 && hover < parts.Count)
             {
-                parts[hover].Fill = Ui.Paint(Ui.ColRow);
-                names[hover].Foreground = Ui.Paint(Ui.ColText);
+                parts[hover].Fill = Ui.Paint(RestFill(hover));
+                names[hover].Foreground = Ui.Paint(RestInk(hover));
+                Panel.SetZIndex(parts[hover], 0);
+                Pop(parts[hover], 1);
             }
             hover = index;
             if (hover >= 0 && hover < parts.Count)
             {
                 parts[hover].Fill = Ui.Paint(Ui.ColAccent);
                 names[hover].Foreground = Ui.Paint(Ui.ColAccentInk);
+                // Au-dessus de l'anneau, pour que la part grossie ne soit pas barree par son trait.
+                Panel.SetZIndex(parts[hover], 1);
+                Pop(parts[hover], HoverScale);
             }
+        }
+
+        // Grossit ou ramene une part, autour du centre de la roue.
+        private static void Pop(Path part, double to)
+        {
+            ScaleTransform zoom = part.RenderTransform as ScaleTransform;
+            if (zoom == null) return;
+            DoubleAnimation animation = new DoubleAnimation(to, new Duration(TimeSpan.FromMilliseconds(90)));
+            zoom.BeginAnimation(ScaleTransform.ScaleXProperty, animation);
+            zoom.BeginAnimation(ScaleTransform.ScaleYProperty, animation);
         }
 
         private void OnClick(object sender, MouseButtonEventArgs e)
         {
             e.Handled = true;
-            int index = PartAt(e.GetPosition(canvas));
-            GameWindow target = index >= 0 && index < persos.Count ? persos[index] : null;
+            Choose(PartAt(e.GetPosition(canvas)));
+        }
+
+        // Ferme la roue et passe sur le perso de la part choisie (rien pour le centre ou le perso deja devant).
+        private void Choose(int index)
+        {
+            GameWindow target = index >= 0 && index < persos.Count && index != active ? persos[index] : null;
             CloseWheel();
             if (target != null && pick != null) pick(target);
         }

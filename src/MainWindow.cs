@@ -68,6 +68,7 @@ namespace DofuxyaManager
         private Button manualButton;
         private Button leaderButton;
         private Button leaderHotkeyButton;
+        private Button closeAllButton;
         private Button wheelKeyButton;
         private ToggleButton miniVerticalToggle;
         private readonly DispatcherTimer timer = new DispatcherTimer();

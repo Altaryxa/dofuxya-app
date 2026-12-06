@@ -82,6 +82,7 @@ namespace DofuxyaManager
             AddShortcut(list, settings.Next, "fenêtre suivante", delegate { Step(1); });
             AddShortcut(list, settings.Previous, "fenêtre précédente", delegate { Step(-1); });
             AddShortcut(list, settings.Leader, "personnage principal", delegate { GoToLeader(); });
+            AddShortcut(list, settings.CloseAll, "fermer toutes les fenêtres", delegate { CloseAllWindows(); });
             foreach (GameWindow window in windows)
             {
                 if (!window.IsNamed) continue;
@@ -89,6 +90,20 @@ namespace DofuxyaManager
                 AddShortcut(list, window.Direct, window.Name, delegate { GoTo(target); });
             }
             shortcuts = list;
+        }
+
+        // Ferme toutes les fenetres Dofus suivies.
+        private void CloseAllWindows()
+        {
+            int count = 0;
+            foreach (GameWindow window in windows)
+            {
+                // Demande polie (comme la croix de la fenetre) : le jeu se ferme proprement.
+                if (Native.PostMessage(window.Handle, Native.WM_CLOSE, IntPtr.Zero, IntPtr.Zero)) count++;
+            }
+            lastMessage = count == 0 ? "Aucune fenêtre Dofus à fermer."
+                : count + (count > 1 ? " fenêtres Dofus fermées." : " fenêtre Dofus fermée.");
+            UpdateStatus();
         }
 
         private static void AddShortcut(List<Shortcut> list, Hotkey hotkey, string label, Action action)
@@ -614,6 +629,7 @@ namespace DofuxyaManager
             if (nextButton != null) nextButton.Content = settings.Next.ToString();
             if (previousButton != null) previousButton.Content = settings.Previous.ToString();
             if (leaderHotkeyButton != null) leaderHotkeyButton.Content = settings.Leader.ToString();
+            if (closeAllButton != null) closeAllButton.Content = settings.CloseAll.ToString();
             if (wheelKeyButton != null) wheelKeyButton.Content = settings.WheelKey.ToString();
             Dispatcher.BeginInvoke(new Action(delegate { RefreshAll(true); }));
         }

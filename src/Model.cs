@@ -522,6 +522,8 @@ namespace DofuxyaManager
         public bool AlmanaxReminder;
         public string AlmanaxSeen = "";
         public Hotkey Leader = new Hotkey();
+        // Ferme d'un coup toutes les fenetres Dofus (aucun par defaut).
+        public Hotkey CloseAll = new Hotkey();
         // Touche a maintenir pendant le clic qui ouvre la roue des persos (aucune = roue desactivee).
         public Hotkey WheelKey = new Hotkey();
         public string LeaderKey = "";
@@ -565,6 +567,7 @@ namespace DofuxyaManager
                         else if (key == "rappel_almanax") AlmanaxReminder = value == "1";
                         else if (key == "almanax_vu") AlmanaxSeen = value;
                         else if (key == "principal_touche") Leader = Hotkey.Parse(value);
+                        else if (key == "fermer_tout") CloseAll = Hotkey.Parse(value);
                         else if (key == "roue_touche") WheelKey = Hotkey.Parse(value);
                         else if (key == "principal") LeaderKey = line.Substring(separator + 1);
                         else if (key == "mini_x") MiniX = ParseDouble(value);
@@ -616,6 +619,7 @@ namespace DofuxyaManager
                 lines.Add("rappel_almanax=" + (AlmanaxReminder ? "1" : "0"));
                 if (AlmanaxSeen.Length > 0) lines.Add("almanax_vu=" + AlmanaxSeen);
                 lines.Add("principal_touche=" + Leader.Serialize());
+                lines.Add("fermer_tout=" + CloseAll.Serialize());
                 lines.Add("roue_touche=" + WheelKey.Serialize());
                 lines.Add("principal=" + LeaderKey);
                 if (!double.IsNaN(MiniX) && !double.IsNaN(MiniY))

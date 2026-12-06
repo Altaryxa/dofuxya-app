@@ -120,6 +120,19 @@ namespace DofuxyaManager
         [DllImport("user32.dll")]
         private static extern IntPtr MonitorFromPoint(POINT point, uint flags);
 
+        [DllImport("user32.dll", EntryPoint = "GetCursorPos")]
+        private static extern bool GetCursorPosRaw(out POINT point);
+
+        // Position du curseur (pixels de l'ecran) ; false si Windows ne la donne pas.
+        public static bool GetCursorPos(out int x, out int y)
+        {
+            POINT point;
+            bool ok = GetCursorPosRaw(out point);
+            x = point.X;
+            y = point.Y;
+            return ok;
+        }
+
         // Limites (pixels) de l'ecran qui contient un point.
         public static RECT MonitorBoundsAt(int x, int y)
         {
@@ -169,6 +182,11 @@ namespace DofuxyaManager
 
         [DllImport("user32.dll")]
         public static extern int SetWindowLong(IntPtr hWnd, int index, int value);
+
+        public const uint WM_CLOSE = 0x0010;
+
+        [DllImport("user32.dll")]
+        public static extern bool PostMessage(IntPtr hWnd, uint message, IntPtr wParam, IntPtr lParam);
 
         [DllImport("user32.dll")]
         public static extern bool RegisterHotKey(IntPtr hWnd, int id, uint modifiers, uint virtualKey);
