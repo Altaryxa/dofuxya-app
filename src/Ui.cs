@@ -100,6 +100,66 @@ namespace DofuxyaManager
         }
 
         // Bouton sans cadre (onglets, boutons de fenetre, icone de classe).
+        // Menu deroulant sombre, aux couleurs de l'outil (au lieu du menu clair de Windows). Une coche verte
+        // marque l'entree choisie (IsChecked) ; une entree grisee (IsEnabled = false) reste lisible.
+        private static ResourceDictionary menuStyles;
+
+        public static ContextMenu MakeMenu()
+        {
+            if (menuStyles == null)
+            {
+                string xaml =
+                    "<ResourceDictionary xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' "
+                    + "xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml'>"
+                    + "<Style TargetType='ContextMenu'>"
+                    + "<Setter Property='OverridesDefaultStyle' Value='True'/>"
+                    + "<Setter Property='HasDropShadow' Value='False'/>"
+                    + "<Setter Property='Foreground' Value='" + ColText + "'/>"
+                    + "<Setter Property='FontFamily' Value='Segoe UI'/>"
+                    + "<Setter Property='FontSize' Value='13'/>"
+                    + "<Setter Property='Template'><Setter.Value><ControlTemplate TargetType='ContextMenu'>"
+                    + "<Border Background='" + ColDeep + "' BorderBrush='" + ColLine + "' BorderThickness='1' "
+                    + "CornerRadius='6' Padding='4' Margin='0,4,8,8'>"
+                    + "<Border.Effect><DropShadowEffect BlurRadius='14' ShadowDepth='3' Opacity='0.45'/></Border.Effect>"
+                    + "<ScrollViewer VerticalScrollBarVisibility='Auto' CanContentScroll='False'>"
+                    + "<ItemsPresenter KeyboardNavigation.DirectionalNavigation='Cycle'/></ScrollViewer>"
+                    + "</Border></ControlTemplate></Setter.Value></Setter></Style>"
+                    + "<Style TargetType='MenuItem'>"
+                    + "<Setter Property='OverridesDefaultStyle' Value='True'/>"
+                    + "<Setter Property='Foreground' Value='" + ColText + "'/>"
+                    + "<Setter Property='Cursor' Value='Hand'/>"
+                    + "<Setter Property='Template'><Setter.Value><ControlTemplate TargetType='MenuItem'>"
+                    + "<Border x:Name='Bd' Background='Transparent' CornerRadius='4' Padding='8,7,14,7' MinWidth='180'>"
+                    + "<Grid><Grid.ColumnDefinitions><ColumnDefinition Width='26'/><ColumnDefinition Width='*'/>"
+                    + "</Grid.ColumnDefinitions>"
+                    + "<ContentPresenter ContentSource='Icon' VerticalAlignment='Center' HorizontalAlignment='Left'/>"
+                    + "<Path x:Name='Tick' Data='M 0,4.5 L 3.5,8 L 10,1' Stroke='" + ColAccent + "' StrokeThickness='2' "
+                    + "StrokeStartLineCap='Round' StrokeEndLineCap='Round' StrokeLineJoin='Round' "
+                    + "VerticalAlignment='Center' HorizontalAlignment='Left' Margin='2,0,0,0' Visibility='Collapsed'/>"
+                    + "<ContentPresenter Grid.Column='1' ContentSource='Header' RecognizesAccessKey='False' "
+                    + "VerticalAlignment='Center'/></Grid></Border>"
+                    + "<ControlTemplate.Triggers>"
+                    + "<Trigger Property='IsHighlighted' Value='True'><Setter TargetName='Bd' Property='Background' "
+                    + "Value='" + ColRowHover + "'/></Trigger>"
+                    + "<Trigger Property='IsChecked' Value='True'><Setter TargetName='Tick' Property='Visibility' "
+                    + "Value='Visible'/><Setter Property='Foreground' Value='" + ColAccent + "'/></Trigger>"
+                    + "<Trigger Property='IsEnabled' Value='False'><Setter Property='Foreground' Value='" + ColMuted
+                    + "'/><Setter Property='Opacity' Value='0.6'/><Setter Property='Cursor' Value='Arrow'/></Trigger>"
+                    + "</ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter></Style>"
+                    + "<Style TargetType='Separator'>"
+                    + "<Setter Property='OverridesDefaultStyle' Value='True'/>"
+                    + "<Setter Property='Template'><Setter.Value><ControlTemplate TargetType='Separator'>"
+                    + "<Border Height='1' Background='" + ColLine + "' Margin='8,4'/>"
+                    + "</ControlTemplate></Setter.Value></Setter></Style>"
+                    + "</ResourceDictionary>";
+                menuStyles = (ResourceDictionary)System.Windows.Markup.XamlReader.Parse(xaml);
+            }
+            ContextMenu menu = new ContextMenu();
+            menu.Resources.MergedDictionaries.Add(menuStyles);
+            menu.Style = (Style)menuStyles[typeof(ContextMenu)];
+            return menu;
+        }
+
         public static Button MakeFlat(string text, Action onClick)
         {
             if (flatTemplate == null)

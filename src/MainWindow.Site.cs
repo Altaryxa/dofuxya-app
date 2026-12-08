@@ -13,9 +13,10 @@ namespace DofuxyaManager
     // peut rappeler chaque jour l'Almanax aux persos qui ne l'ont pas fait (option, desactivee par defaut).
     internal partial class MainWindow
     {
-        // Persos du compte lie, par jeu et nom (« Dofus 3\tKeax », sans tenir compte des majuscules).
-        private Dictionary<string, SiteCharacter> siteCharacters =
-            new Dictionary<string, SiteCharacter>(StringComparer.OrdinalIgnoreCase);
+        // Persos du compte lie (Dofus et Retro). Plusieurs peuvent porter le meme nom (serveurs differents).
+        private List<SiteCharacter> siteCharacters = new List<SiteCharacter>();
+        // Choix « Ne pas relier » entre homonymes (GameWindow.SiteChoice, pour la connexion en cours).
+        private const string NoLink = "aucun";
         private readonly DispatcherTimer siteTimer = new DispatcherTimer();
         private bool siteBusy;
         // Vrai quand la derniere lecture des persos n'a pas joint le site (reseau coupe, site arrete…).
@@ -105,23 +106,156 @@ namespace DofuxyaManager
 
         private void UseSiteCharacters(List<SiteCharacter> characters)
         {
-            Dictionary<string, SiteCharacter> next = new Dictionary<string, SiteCharacter>(StringComparer.OrdinalIgnoreCase);
-            foreach (SiteCharacter character in characters) next[character.Game + "\t" + character.Name] = character;
-            bool changed = next.Count != siteCharacters.Count;
-            foreach (KeyValuePair<string, SiteCharacter> pair in next)
+            bool changed = characters.Count != siteCharacters.Count;
+            for (int i = 0; !changed && i < characters.Count; i++)
             {
-                SiteCharacter known;
-                if (!siteCharacters.TryGetValue(pair.Key, out known) || known.Id != pair.Value.Id) changed = true;
+                if (characters[i].Signature != siteCharacters[i].Signature) changed = true;
             }
-            siteCharacters = next;
+            siteCharacters = characters;
             if (changed) RebuildRows();
         }
 
-        // Perso du site qui correspond a la fenetre (meme jeu, meme nom), ou null.
+        // Perso du site relie a la fenetre, ou null.
         private SiteCharacter SiteCharacterOf(GameWindow window)
         {
-            SiteCharacter character;
-            return window.IsNamed && siteCharacters.TryGetValue(window.Key, out character) ? character : null;
+            return MatchSite(window).Character;
+        }
+
+        // Relie une fenetre a un perso du site. Parmi les persos du meme jeu et du meme nom :
+        // la classe lue dans le titre, puis le niveau et l'omega lus a l'ecran (ils ne baissent jamais : un perso du
+        // site plus haut que ce qui est lu n'est pas celui-la), puis le choix fait a la main pour cette connexion.
+        // Rien n'est devine : si plusieurs restent, la fenetre attend un choix.
+        private SiteMatch MatchSite(GameWindow window)
+        {
+            SiteMatch match = new SiteMatch();
+            if (!window.IsNamed) return match;
+            foreach (SiteCharacter character in siteCharacters)
+            {
+                if (character.Game == window.Game
+                    && string.Equals(character.Name, window.Name, StringComparison.OrdinalIgnoreCase))
+                {
+                    match.Candidates.Add(character);
+                }
+            }
+            if (match.Candidates.Count == 0) { match.Reason = "absent"; return match; }
+            if (match.Candidates.Count == 1) { match.Character = match.Candidates[0]; match.Reason = "nom"; return match; }
+
+            List<SiteCharacter> left = match.Candidates;
+            string reason = "";
+            if (window.ClassName.Length > 0)
+            {
+                string wanted = Plain(window.ClassName);
+                List<SiteCharacter> sameClass = left.FindAll(c => Plain(c.ClassName) == wanted);
+                if (sameClass.Count > 0 && sameClass.Count < left.Count) { left = sameClass; reason = "classe"; }
+            }
+            int level = window.LastReading != null ? window.LastReading.Level : 0;
+            if (left.Count > 1 && level > 0)
+            {
+                List<SiteCharacter> possible = left.FindAll(c => c.Level <= level);
+                List<SiteCharacter> exact = possible.FindAll(c => c.Level == level);
+                if (exact.Count == 1) possible = exact;
+                if (possible.Count > 0 && possible.Count < left.Count) { left = possible; reason = "niveau"; }
+            }
+            int omega = window.LastReading != null ? window.LastReading.Omega : 0;
+            if (left.Count > 1 && omega > 0)
+            {
+                List<SiteCharacter> possible = left.FindAll(c => c.Omega <= omega);
+                List<SiteCharacter> exact = possible.FindAll(c => c.Omega == omega);
+                if (exact.Count == 1) possible = exact;
+                if (possible.Count > 0 && possible.Count < left.Count) { left = possible; reason = "niveau"; }
+            }
+            if (left.Count == 1) { match.Character = left[0]; match.Reason = reason; return match; }
+
+            // Plusieurs restent : seul un choix fait a la main les departage.
+            match.Candidates = left;
+            string choice = window.SiteChoice;
+            if (choice != null)
+            {
+                if (choice == NoLink) { match.Reason = "aucun"; return match; }
+                SiteCharacter chosen = left.Find(c => c.Id == choice);
+                if (chosen != null) { match.Character = chosen; match.Reason = "choix"; return match; }
+                // Le perso choisi ne correspond plus (niveau lu, classe) : le choix est oublie.
+                SetSiteChoice(window, null);
+            }
+            match.Reason = "ambigu";
+            return match;
+        }
+
+        // Nom de classe sans accents ni majuscules (« Crâ » = « cra »).
+        private static string Plain(string text)
+        {
+            string decomposed = (text ?? "").Trim().Normalize(System.Text.NormalizationForm.FormD);
+            System.Text.StringBuilder plain = new System.Text.StringBuilder();
+            foreach (char c in decomposed)
+            {
+                if (System.Globalization.CharUnicodeInfo.GetUnicodeCategory(c)
+                    != System.Globalization.UnicodeCategory.NonSpacingMark) plain.Append(char.ToLowerInvariant(c));
+            }
+            return plain.ToString();
+        }
+
+        // Retient (ou oublie, avec null) le perso du site choisi a la main, pour la connexion en cours seulement :
+        // un homonyme de meme classe peut se connecter ensuite dans la meme fenetre.
+        private static void SetSiteChoice(GameWindow window, string choice)
+        {
+            window.SiteChoice = choice;
+        }
+
+        // Vrai si la fenetre se relie a la main (homonymes que ni la classe ni le niveau ne departagent).
+        private static bool NeedsSiteChoice(SiteMatch match)
+        {
+            return match.Ambiguous || match.Reason == "choix" || match.Reason == "aucun";
+        }
+
+        // Menu de choix entre homonymes, ouvert sous le nom de la carte. Les persos ecartes par la classe ou le
+        // niveau lu y sont grises.
+        private void OpenSiteChoiceMenu(GameWindow window, FrameworkElement anchor)
+        {
+            SiteMatch match = MatchSite(window);
+            if (!NeedsSiteChoice(match)) return;
+            List<SiteCharacter> all = siteCharacters.FindAll(c => c.Game == window.Game
+                && string.Equals(c.Name, window.Name, StringComparison.OrdinalIgnoreCase));
+            if (all.Count < 2) return;
+            ContextMenu menu = Ui.MakeMenu();
+            foreach (SiteCharacter character in all)
+            {
+                SiteCharacter target = character;
+                MenuItem item = new MenuItem();
+                item.Header = SiteCharacterLabel(character);
+                item.IsCheckable = true;
+                item.IsChecked = match.Character != null && match.Character.Id == character.Id;
+                item.IsEnabled = match.Candidates.Contains(character);
+                item.Click += delegate
+                {
+                    SetSiteChoice(window, target.Id);
+                    RebuildRows();
+                };
+                menu.Items.Add(item);
+            }
+            menu.Items.Add(new Separator());
+            MenuItem none = new MenuItem();
+            none.Header = "Ne pas relier cette fenêtre";
+            none.IsCheckable = true;
+            none.IsChecked = match.Reason == "aucun";
+            none.Click += delegate
+            {
+                SetSiteChoice(window, NoLink);
+                RebuildRows();
+            };
+            menu.Items.Add(none);
+            menu.PlacementTarget = anchor;
+            menu.Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom;
+            menu.IsOpen = true;
+        }
+
+        // « Klyh · Crâ niv. 200 · Imagiro »
+        private static string SiteCharacterLabel(SiteCharacter character)
+        {
+            string text = character.Name;
+            string detail = character.ClassName;
+            if (character.Level > 0) detail = (detail.Length > 0 ? detail + " " : "") + "niv. " + character.Level;
+            if (detail.Length > 0) text += " · " + detail;
+            return text + " · " + (character.Server.Length > 0 ? character.Server : "serveur non renseigné");
         }
 
         private void OpenCharacterSheet(SiteCharacter character)

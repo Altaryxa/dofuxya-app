@@ -277,22 +277,38 @@ namespace DofuxyaManager
             foreach (GameWindow window in NamedWindows())
             {
                 if (window.IsRetro) continue;
+                // Homonymes non departages, ou « Ne pas relier » : rien ne part pour cette fenetre. Une fenetre
+                // reliee envoie l'identifiant de son perso, que le site prefere au nom.
+                SiteMatch match = MatchSite(window);
+                if (match.Ambiguous || match.Reason == "aucun") continue;
+                string key = SentKey(window, match);
                 Dictionary<string, object> item = new Dictionary<string, object>();
                 item["name"] = window.Name;
+                if (match.Character != null) item["id"] = match.Character.Id;
                 Reading r = window.LastReading;
                 string sent;
-                if (r != null && (!sentValues.TryGetValue(window.Name, out sent) || sent != r.Values()))
+                if (r != null && (!sentValues.TryGetValue(key, out sent) || sent != r.Values()))
                 {
                     if (r.Level > 0) item["level"] = r.Level;
                     if (r.Omega > 0) item["omega"] = r.Omega;
                 }
-                List<string> achievements = Unsent(window.Unlocked.ConvertAll(GameWindow.BaseName), sentUnlocked, window.Name);
+                List<string> achievements = Unsent(window.Unlocked.ConvertAll(GameWindow.BaseName), sentUnlocked, key);
                 if (achievements.Count > 0) item["achievements"] = achievements;
-                List<string> quests = Unsent(window.Quests, sentQuests, window.Name);
+                List<string> quests = Unsent(window.Quests, sentQuests, key);
                 if (quests.Count > 0) item["quests"] = quests;
-                if (item.Count > 1) readings.Add(item);
+                if (achievements.Count > 0 || quests.Count > 0 || item.ContainsKey("level") || item.ContainsKey("omega"))
+                {
+                    readings.Add(item);
+                }
             }
             return readings;
+        }
+
+        // Cle de ce qui a deja ete envoye pour une fenetre : le perso du site s'il est connu (deux homonymes ne se
+        // melangent pas), sinon le nom.
+        private static string SentKey(GameWindow window, SiteMatch match)
+        {
+            return match.Character != null ? match.Character.Id : window.Name;
         }
 
         private void SendToSite()
@@ -303,7 +319,8 @@ namespace DofuxyaManager
             Dictionary<string, string> values = new Dictionary<string, string>();
             foreach (GameWindow window in NamedWindows())
             {
-                if (window.LastReading != null) values[window.Name] = window.LastReading.Values();
+                if (window.IsRetro || window.LastReading == null) continue;
+                values[SentKey(window, MatchSite(window))] = window.LastReading.Values();
             }
             sending = true;
             string site = settings.SiteUrl;
@@ -330,7 +347,7 @@ namespace DofuxyaManager
                     {
                         foreach (Dictionary<string, object> item in readings)
                         {
-                            string name = Convert.ToString(item["name"]);
+                            string name = Convert.ToString(item.ContainsKey("id") ? item["id"] : item["name"]);
                             string value;
                             if (values.TryGetValue(name, out value)) sentValues[name] = value;
                             object list;
@@ -354,6 +371,8 @@ namespace DofuxyaManager
             if (unknown.Count > 0) text += " Succès non reconnus : " + string.Join(", ", unknown.ToArray()) + ".";
             List<string> unknownQuests = SiteLink.Texts(answer, "unknownQuests");
             if (unknownQuests.Count > 0) text += " Quêtes non reconnues : " + string.Join(", ", unknownQuests.ToArray()) + ".";
+            List<string> ambiguous = SiteLink.Texts(answer, "ambiguous");
+            if (ambiguous.Count > 0) text += " Plusieurs persos du même nom, rien appliqué : " + string.Join(", ", ambiguous.ToArray()) + ".";
             return text;
         }
     }

@@ -94,9 +94,9 @@ namespace DofuxyaManager
         private bool quitting;
         private bool trayHintShown;
 
-        // Cadre (2) + marges de la liste (2 x 31) + colonnes fixes de l'onglet Equipe (370) + noms (174) ;
+        // Cadre (2) + marges de la liste (2 x 31) + colonnes fixes de l'onglet Equipe (326) + noms (218) ;
         // les onglets Raccourcis et Options (560 + 2 x 22) y tiennent aussi.
-        private const double WindowWidth = 2 + 62 + 370 + 174;
+        private const double WindowWidth = 2 + 62 + 326 + 218;
 
         public MainWindow()
         {
@@ -255,6 +255,7 @@ namespace DofuxyaManager
                     }
                     if (window.Key != previousKey)
                     {
+                        window.ResetSession();
                         store.Load(window);
                     }
                     store.SyncClass(window);

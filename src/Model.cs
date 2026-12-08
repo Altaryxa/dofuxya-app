@@ -116,12 +116,24 @@ namespace DofuxyaManager
         public Hotkey Direct = new Hotkey();
         public int ManualRank;            // rang fixe a la main (0 = ordre d'initiative)
         public Reading LastReading;       // dernier releve de l'ecran (prototype), null si aucun
+        // Perso du site choisi a la main entre homonymes, pour cette connexion seulement (null : aucun choix).
+        public string SiteChoice;
         public readonly List<string> Unlocked = new List<string>(); // succes vus debloques (session)
         public readonly List<string> Quests = new List<string>();   // quetes vues terminees (session)
 
         public string Key
         {
             get { return Game + "\t" + Name; }
+        }
+
+        // La fenetre passe a un autre perso (ou a l'ecran de choix des persos) : ce qui a ete lu ou choisi pour
+        // le precedent ne doit pas suivre, meme si le nouveau porte le meme nom.
+        public void ResetSession()
+        {
+            SiteChoice = null;
+            LastReading = null;
+            Unlocked.Clear();
+            Quests.Clear();
         }
 
         // Retient un succes debloque (« nom » ou « nom · catégorie ») s'il n'est pas deja connu, meme

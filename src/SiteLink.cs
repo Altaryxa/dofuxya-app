@@ -111,6 +111,10 @@ namespace DofuxyaManager
                     Id = Text(raw, "id"),
                     Game = Text(raw, "game") == "retro" ? Scanner.Retro : Scanner.Dofus3,
                     Name = Text(raw, "name"),
+                    ClassName = Text(raw, "className"),
+                    Level = Number(raw, "level"),
+                    Omega = Number(raw, "omega"),
+                    Server = Text(raw, "server"),
                 });
             }
             return result;
@@ -279,6 +283,26 @@ namespace DofuxyaManager
         public string Id = "";
         public string Game = "";
         public string Name = "";
+        public string ClassName = "";
+        public int Level;
+        public int Omega;
+        public string Server = "";   // vide si le perso n'a pas de serveur sur le site
+
+        // Empreinte, pour savoir si la liste du site a change.
+        public string Signature
+        {
+            get { return Id + "\t" + Name + "\t" + ClassName + "\t" + Level + "\t" + Omega + "\t" + Server; }
+        }
+    }
+
+    // Perso du site retenu pour une fenetre, et pourquoi.
+    internal class SiteMatch
+    {
+        public SiteCharacter Character;                                  // null : fenetre non reliee
+        public List<SiteCharacter> Candidates = new List<SiteCharacter>(); // persos du site de ce nom
+        public string Reason = "";   // nom, classe, niveau, choix, ambigu, aucun (« Ne pas relier »), absent
+
+        public bool Ambiguous { get { return Reason == "ambigu"; } }
     }
 
     // Almanax du jour : offrande, bonus et persos Dofus du compte qui ne l'ont pas valide.

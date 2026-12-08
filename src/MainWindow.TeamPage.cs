@@ -88,8 +88,9 @@ namespace DofuxyaManager
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(56) });
             // Noms : la place qui reste dans la fenetre (largeur fixe) ; un nom trop long finit par « … ».
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(108) });
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(118) });
+            // Initiative et raccourci un peu etroits : la 2e ligne des noms (classe, jeu, serveur) garde la place.
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(86) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(96) });
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(CycleColumn) });
         }
 
@@ -237,20 +238,59 @@ namespace DofuxyaManager
             nameText.TextTrimming = TextTrimming.CharacterEllipsis;
             if (named) nameText.ToolTip = window.Name;
             names.Children.Add(nameText);
-            SiteCharacter siteCharacter = SiteCharacterOf(window);
+            SiteMatch siteMatch = MatchSite(window);
+            SiteCharacter siteCharacter = siteMatch.Character;
+            bool choosable = NeedsSiteChoice(siteMatch);
+            string siteDetail = "";
+            string detailColor = Ui.ColMuted;
             if (siteCharacter != null)
             {
                 // Perso du compte lie : nom en vert, un clic dessus ouvre sa fiche sur le site.
                 nameText.Foreground = Ui.Paint(Ui.ColAccent);
                 nameText.Cursor = Cursors.Hand;
-                Ui.SetTip(nameText, window.Name + " : ouvrir sa fiche sur le site.");
+                string server = siteCharacter.Server.Length > 0 ? " (" + siteCharacter.Server + ")" : "";
+                string why = siteMatch.Reason == "classe" ? ", reconnu par la classe"
+                    : siteMatch.Reason == "niveau" ? ", reconnu par le niveau"
+                    : siteMatch.Reason == "choix" ? ", choisi à la main" : "";
+                Ui.SetTip(nameText, "Relié à " + siteCharacter.Name + server + why + ". Clic : ouvrir sa fiche sur le site."
+                    + (choosable ? " Clic droit : changer." : ""));
                 nameText.MouseEnter += delegate { nameText.TextDecorations = TextDecorations.Underline; };
                 nameText.MouseLeave += delegate { nameText.TextDecorations = null; };
                 nameText.MouseLeftButtonUp += delegate { OpenCharacterSheet(siteCharacter); };
+                if (siteCharacter.Server.Length > 0) siteDetail = " · " + siteCharacter.Server;
+                if (siteMatch.Reason == "choix") siteDetail += " (choisi)";
+            }
+            else if (siteMatch.Ambiguous)
+            {
+                // Homonymes que ni la classe ni le niveau ne departagent : rien n'est envoye tant qu'on n'a pas choisi.
+                nameText.Text = window.Name + " ⚠";
+                nameText.Foreground = Ui.Paint(Ui.ColWarning);
+                nameText.Cursor = Cursors.Hand;
+                Ui.SetTip(nameText, "Plusieurs persos « " + window.Name + " » sur le site : clique pour choisir le bon. "
+                    + "Rien n'est envoyé au site pour cette fenêtre tant que ce n'est pas choisi.");
+                nameText.MouseLeftButtonUp += delegate { OpenSiteChoiceMenu(window, nameText); };
+                siteDetail = " · " + siteMatch.Candidates.Count + " persos, choisir";
+                detailColor = Ui.ColWarning;
+            }
+            else if (siteMatch.Reason == "aucun")
+            {
+                nameText.Cursor = Cursors.Hand;
+                Ui.SetTip(nameText, "Fenêtre non reliée au site : rien n'est envoyé. Clique pour la relier.");
+                nameText.MouseLeftButtonUp += delegate { OpenSiteChoiceMenu(window, nameText); };
+                siteDetail = " · non relié au site";
+            }
+            if (choosable && siteCharacter != null)
+            {
+                nameText.MouseRightButtonUp += delegate(object sender, MouseButtonEventArgs e)
+                {
+                    e.Handled = true;
+                    OpenSiteChoiceMenu(window, nameText);
+                };
             }
             string detail = window.ClassName.Length > 0 ? window.ClassName + " · " + window.Game : window.Game;
+            detail += siteDetail;
             if (named && window.Key == settings.LeaderKey) detail += " · principal";
-            TextBlock detailText = Ui.Text(detail, 12, false, Ui.ColMuted);
+            TextBlock detailText = Ui.Text(detail, 12, false, detailColor);
             detailText.TextTrimming = TextTrimming.CharacterEllipsis;
             names.Children.Add(detailText);
             Grid.SetColumn(names, 2);
@@ -311,7 +351,7 @@ namespace DofuxyaManager
 
         private void OpenIconMenu(Button anchor, GameWindow window)
         {
-            ContextMenu menu = new ContextMenu();
+            ContextMenu menu = Ui.MakeMenu();
             MenuItem auto = new MenuItem();
             auto.Header = "(auto)";
             auto.Click += delegate { ChooseIcon(window, ""); };

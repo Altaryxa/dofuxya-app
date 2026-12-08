@@ -288,7 +288,7 @@ namespace DofuxyaManager
 
         private void OpenLeaderMenu()
         {
-            ContextMenu menu = new ContextMenu();
+            ContextMenu menu = Ui.MakeMenu();
             MenuItem none = new MenuItem();
             none.Header = "Aucun";
             none.Click += delegate { SetLeader(""); };
