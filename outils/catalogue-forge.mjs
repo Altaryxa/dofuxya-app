@@ -1,16 +1,16 @@
-// Catalogue de l'assistant de forgemagie, tiré des données du jeu publiées par ledouxm/dofus-sqlite
-// (dernière version du jeu en ligne, hors bêta) : objets forgemageables (lignes min/max), runes (bonus) et
+// Catalogue de l'assistant de forgemagie, tiré des fichiers officiels du jeu (version Dofus 3 en ligne publiée par
+// Ankama, hors bêta ; lecture par donnees-jeu.mjs) : objets forgemageables (lignes min/max), runes (bonus) et
 // poids officiels des effets (effectPowerRate). Écrit assets/forge/catalogue.json.gz, inclus dans Dofuxya.exe.
 //
-// Usage : node outils/catalogue-forge.mjs            (télécharge la dernière publication)
-//         node outils/catalogue-forge.mjs <dossier>  (fichiers déjà téléchargés : itemsdata.json, effectsdata.json,
+// Usage : node outils/catalogue-forge.mjs            (lit la version officielle du jeu)
+//         node outils/catalogue-forge.mjs <dossier>  (tables déjà extraites : itemsdata.json, effectsdata.json,
 //                                                     itemtypesdata.json, i18n_fr.json)
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { gameTables, officialVersion } from "./donnees-jeu.mjs";
 import { gzipSync } from "node:zlib";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const REPO = "ledouxm/dofus-sqlite";
 const OUT = join(dirname(fileURLToPath(import.meta.url)), "..", "assets", "forge", "catalogue.json.gz");
 
 // Types d'objets forgemageables (comme Assistant Forge) : pas de familiers, Dofus, trophées ni montures.
@@ -24,30 +24,17 @@ const RUNE_TYPE = 78;
 // Les identifiants de référence (« rid ») dépassent la précision des nombres JavaScript : lus comme du texte.
 const parse = (json) => JSON.parse(json.replace(/"rid":\s*(-?\d+)/g, '"rid":"$1"'));
 
-async function fetchJson(url) {
-  const response = await fetch(url, { headers: { "User-Agent": "dofuxya-catalogue" } });
-  if (!response.ok) throw new Error(`${url} : ${response.status}`);
-  return parse(await response.text());
-}
-
 async function load() {
-  const folder = process.argv[2];
-  if (folder) {
-    const read = (name) => parse(readFileSync(join(folder, name), "utf8"));
-    return { tag: "local", items: read("itemsdata.json"), effects: read("effectsdata.json"),
-      types: read("itemtypesdata.json"), fr: read("i18n_fr.json") };
+  let folder = process.argv[2];
+  let tag = "local";
+  if (!folder) {
+    tag = await officialVersion();
+    console.log(`Données du jeu ${tag} : lecture des fichiers officiels…`);
+    folder = gameTables(tag, ["items", "effects", "itemtypes"]);
   }
-  const release = await fetchJson(`https://api.github.com/repos/${REPO}/releases/latest`);
-  if (release.prerelease) throw new Error("La dernière publication est une bêta.");
-  const asset = (name) => {
-    const found = release.assets.find((a) => a.name === name);
-    if (!found) throw new Error(`${name} absent de ${release.tag_name}`);
-    return fetchJson(found.browser_download_url);
-  };
-  console.log(`Données du jeu ${release.tag_name} : téléchargement…`);
-  const [items, effects, types, fr] = await Promise.all([asset("itemsdata.json"), asset("effectsdata.json"),
-    asset("itemtypesdata.json"), asset("i18n_fr.json")]);
-  return { tag: release.tag_name, items, effects, types, fr };
+  const read = (name) => parse(readFileSync(join(folder, name), "utf8"));
+  return { tag, items: read("itemsdata.json"), effects: read("effectsdata.json"),
+    types: read("itemtypesdata.json"), fr: read("i18n_fr.json") };
 }
 
 const { tag, items: itemsFile, effects: effectsFile, fr } = await load();
@@ -114,7 +101,7 @@ for (const id of [...used].sort((a, b) => a - b)) {
 }
 
 const catalog = {
-  source: `${REPO} ${tag}`,
+  source: `Dofus ${tag} (fichiers officiels)`,
   generated: new Date().toISOString().slice(0, 10),
   effects: catalogEffects,
   runes: runes.sort((a, b) => a.effect - b.effect || a.bonus - b.bonus),

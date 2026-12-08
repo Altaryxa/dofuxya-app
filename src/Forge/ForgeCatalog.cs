@@ -9,7 +9,7 @@ using System.Text.Json.Serialization;
 
 namespace DofuxyaManager.Forge
 {
-    // Catalogue de la forgemagie, tire des donnees du jeu (outils\catalogue-forge.mjs, ledouxm/dofus-sqlite) et
+    // Catalogue de la forgemagie, tire des fichiers officiels du jeu (outils\catalogue-forge.mjs) et
     // range dans l'exe : effets (libelle, poids officiel d'un point), runes (bonus) et objets forgemageables
     // (lignes min/max). Charge une fois, a la premiere utilisation.
     internal sealed class ForgeCatalog
