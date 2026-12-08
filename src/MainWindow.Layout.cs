@@ -65,6 +65,7 @@ namespace DofuxyaManager
             StackPanel windowButtons = new StackPanel();
             windowButtons.Orientation = Orientation.Horizontal;
             windowButtons.VerticalAlignment = VerticalAlignment.Center;
+            windowButtons.Children.Add(MakeTopmostCheck());
             windowButtons.Children.Add(MakeWindowButton("M 0,6 L 11,6", "Réduire",
                 delegate { WindowState = WindowState.Minimized; }));
             windowButtons.Children.Add(MakeWindowButton("M 0,0 L 11,11 M 11,0 L 0,11",
@@ -167,6 +168,53 @@ namespace DofuxyaManager
             outerBorder.Background = Ui.Paint(Ui.ColGround);
             outerBorder.Child = root;
             return outerBorder;
+        }
+
+        // Petite case de la barre de titre : garder l'outil devant toutes les fenetres.
+        private Button MakeTopmostCheck()
+        {
+            System.Windows.Shapes.Path tick = new System.Windows.Shapes.Path();
+            tick.Data = Geometry.Parse("M 0,4.5 L 3.2,7.5 L 9,1");
+            tick.Stroke = Ui.Paint(Ui.ColAccentInk);
+            tick.StrokeThickness = 1.8;
+            tick.StrokeStartLineCap = PenLineCap.Round;
+            tick.StrokeEndLineCap = PenLineCap.Round;
+            tick.StrokeLineJoin = PenLineJoin.Round;
+            tick.HorizontalAlignment = HorizontalAlignment.Center;
+            tick.VerticalAlignment = VerticalAlignment.Center;
+
+            Border box = new Border();
+            box.Width = 14;
+            box.Height = 14;
+            box.CornerRadius = new CornerRadius(3);
+            box.BorderThickness = new Thickness(1.5);
+            box.Child = tick;
+
+            Action paint = delegate
+            {
+                bool on = settings.AlwaysOnTop;
+                box.Background = on ? Ui.Paint(Ui.ColAccent) : Brushes.Transparent;
+                box.BorderBrush = Ui.Paint(on ? Ui.ColAccent : Ui.ColMuted);
+                tick.Visibility = on ? Visibility.Visible : Visibility.Hidden;
+            };
+            paint();
+
+            Button button = Ui.MakeFlat(null, null);
+            button.Content = box;
+            button.Width = 36;
+            button.Height = 40;
+            button.Padding = new Thickness(0);
+            button.Click += delegate
+            {
+                settings.AlwaysOnTop = !settings.AlwaysOnTop;
+                settings.Save();
+                Topmost = settings.AlwaysOnTop;
+                paint();
+            };
+            Ui.SetTip(button, "Toujours au premier plan : coché, Dofuxya reste devant toutes les fenêtres, "
+                + "Dofus compris.");
+            WindowChrome.SetIsHitTestVisibleInChrome(button, true);
+            return button;
         }
 
         private Button MakeWindowButton(string geometry, string tip, Action onClick)

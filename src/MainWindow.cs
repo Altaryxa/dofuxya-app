@@ -106,6 +106,7 @@ namespace DofuxyaManager
             Width = WindowWidth;
             SizeToContent = SizeToContent.Height;
             ResizeMode = ResizeMode.CanMinimize;
+            Topmost = settings.AlwaysOnTop;
             MaxHeight = SystemParameters.WorkArea.Height;
             ContentRendered += delegate { InvalidateMeasure(); };
 

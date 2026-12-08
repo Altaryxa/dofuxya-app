@@ -510,6 +510,8 @@ namespace DofuxyaManager
         public bool MiniVertical;
         public bool AutoFollow;
         public bool AutoMaximizeRetro;
+        // Fenetre de l'outil toujours au premier plan.
+        public bool AlwaysOnTop;
         // Lecture d'ecran (reservee a l'auteur pour l'instant) : activee seulement par « lecture_ecran=1 »
         // dans reglages.txt.
         public bool ScreenReading;
@@ -559,6 +561,7 @@ namespace DofuxyaManager
                         else if (key == "mini_barre") MiniBar = value == "1";
                         else if (key == "mini_verticale") MiniVertical = value == "1";
                         else if (key == "suivi_tour") AutoFollow = value == "1";
+                        else if (key == "toujours_devant") AlwaysOnTop = value == "1";
                         else if (key == "agrandir_retro") AutoMaximizeRetro = value == "1";
                         else if (key == "lecture_ecran") ScreenReading = value == "1";
                         else if (key == "releve_auto") AutoReading = value == "1";
@@ -611,6 +614,7 @@ namespace DofuxyaManager
                     lines.Add("fenetre_y=" + WindowY.ToString(System.Globalization.CultureInfo.InvariantCulture));
                 }
                 lines.Add("suivi_tour=" + (AutoFollow ? "1" : "0"));
+                lines.Add("toujours_devant=" + (AlwaysOnTop ? "1" : "0"));
                 lines.Add("agrandir_retro=" + (AutoMaximizeRetro ? "1" : "0"));
                 if (ScreenReading) lines.Add("lecture_ecran=1");
                 if (AutoReading) lines.Add("releve_auto=1");
