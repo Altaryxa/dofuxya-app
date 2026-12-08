@@ -927,25 +927,20 @@ namespace DofuxyaManager
         private static readonly Regex LevelUp = new Regex(
             @"(\S+)\s+vient\s+de\s+passer\s+(?:au\s+niveau\s*:?\s*)?(om\S{0,2}ga\s*:?\s*)?(\d{1,4})", RegexOptions.IgnoreCase);
 
-        // Quete terminee (format pas encore vu en jeu, a confirmer dans evenements.txt) : une ligne qui
-        // parle d'une quete terminee, validee, accomplie ou achevee. Le nom est pris entre crochets,
-        // entre guillemets, ou apres les deux-points (crochet ou guillemet fermant souvent mal lu ou perdu).
+        // Quete terminee par le perso de la fenetre : message du jeu pour soi seul, en debut de ligne,
+        // « Quête terminée : La fureur de la protectrice » (vu le 08/12/2026). Les autres messages sur les
+        // quetes (« Quête mise à jour : », « Nouvelle quête : ») et ceux des autres joueurs ne comptent pas.
+        // Lecture tolerante (« ferminée », deux-points perdu) ; un nombre lu a la suite (autre zone de
+        // l'ecran, « … protectrice 4243 ») est retire.
         private static readonly Regex QuestDone = new Regex(
-            @"qu\S{0,2}te\b.*\b(termin|valid|accompli|achev)|\b(termin|valid|accompli|achev)\S*\s+(la\s+)?qu\S{0,2}te\b",
+            @"^\W{0,3}qu\S{0,2}te\s+\S{0,2}ermin(?:ée|ee|é|e)?s?\s*:?\s*(.{2,120}?)(?:\s+[\d\s]+)?\s*\.?\s*$",
             RegexOptions.IgnoreCase);
-        private static readonly Regex QuestName = new Regex(@"\[([^\]]{2,120})[\])|]|«\s*([^»]{2,120}?)\s*(?:»|\.?$)|:\s*(.{2,120}?)\s*\.?$");
 
         // Nom de la quete terminee par le perso de la fenetre, ou null.
         public static string CompletedQuest(string line)
         {
-            if (!QuestDone.IsMatch(line)) return null;
-            Match name = QuestName.Match(line);
-            if (!name.Success) return null;
-            for (int i = 1; i <= 3; i++)
-            {
-                if (name.Groups[i].Success) return name.Groups[i].Value.Trim();
-            }
-            return null;
+            Match match = QuestDone.Match(line);
+            return match.Success ? match.Groups[1].Value.Trim() : null;
         }
 
         // Nom du succes debloque par le perso de la fenetre, ou null.
