@@ -31,6 +31,10 @@ namespace DofuxyaManager
         public readonly List<string> Doubts = new List<string>();
         // Ou le niveau ou l'omega a ete lu : « fiche », « popup » (fenetre de passage de niveau) ou « xp ».
         public string LevelSource = "";
+        // Nombre de la pastille doree de la barre d'XP d'un perso omega (« Ω 125 »). Jamais envoye au site (un nombre
+        // sur fond dore mal lu a deja invente des omegas) : il sert seulement a relier la fenetre au bon perso du site
+        // parmi des homonymes. Sa presence suffit a dire que le perso est niveau 200.
+        public int XpOmega;
 
         // Garde les valeurs d'un releve precedent que celui-ci n'a pas lues.
         public void KeepFrom(Reading previous)
@@ -41,6 +45,7 @@ namespace DofuxyaManager
                 Level = previous.Level;
                 Omega = previous.Omega;
             }
+            if (XpOmega == 0) XpOmega = previous.XpOmega;
             // Les evenements du chat deja vus restent dans l'infobulle (les 10 derniers).
             List<string> events = new List<string>(previous.Events);
             events.AddRange(Events);
@@ -86,6 +91,59 @@ namespace DofuxyaManager
         };
 
         private static OcrEngine engine;
+
+        // Relit la pastille d'omega seule avec PP-OCRv5, a trois tailles : le nombre si les trois lectures sont sures
+        // (0,9 au moins) et donnent la meme valeur, sinon 0.
+        private static int ReadBadge(Bitmap image, Word word)
+        {
+            PaddleOcr engine = Paddle();
+            if (engine == null) return 0;
+            // Une bande de la barre d'XP plutot que la pastille seule : sur un cadre trop serre, PP-OCRv5 voit des chiffres
+            // dans les bords (icone Ω). Seul le nombre pose sur la pastille compte.
+            Rectangle rect = Rectangle.Intersect(new Rectangle((int)word.X - 400, (int)word.Y - 14,
+                (int)word.W + 460, (int)word.H + 28), new Rectangle(0, 0, image.Width, image.Height));
+            if (rect.Width < 8 || rect.Height < 8) return 0;
+            double badgeLeft = word.X - rect.X - word.W * 0.5, badgeRight = word.X - rect.X + word.W * 1.5;
+            int found = 0;
+            using (Bitmap part = image.Clone(rect, image.PixelFormat))
+            {
+                foreach (int size in new int[] { 736, 480, 320 })
+                {
+                    int atSize = 0;
+                    foreach (PaddleOcr.Line line in engine.Read(part, size))
+                    {
+                        double center = line.Box.X + line.Box.Width / 2.0;
+                        if (center < badgeLeft || center > badgeRight) continue;
+                        int value;
+                        if (line.Score < 0.9 || !int.TryParse(line.Text.Trim(), out value) || value <= 0 || value > 9999) continue;
+                        if (atSize > 0 && atSize != value) return 0;
+                        atSize = value;
+                    }
+                    if (atSize == 0 || (found > 0 && found != atSize)) return 0;
+                    found = atSize;
+                }
+            }
+            return found;
+        }
+
+        // Part des pixels dores (pastille d'omega : 255,211,54 et ses ombres) dans le cadre d'un mot.
+        private static double GoldShare(Bitmap image, Word word)
+        {
+            int left = Math.Max(0, (int)word.X - 2), top = Math.Max(0, (int)word.Y - 2);
+            int right = Math.Min(image.Width, (int)(word.X + word.W) + 2);
+            int bottom = Math.Min(image.Height, (int)(word.Y + word.H) + 2);
+            int gold = 0, total = 0;
+            for (int y = top; y < bottom; y++)
+            {
+                for (int x = left; x < right; x++)
+                {
+                    Color p = image.GetPixel(x, y);
+                    total++;
+                    if (p.R > 170 && p.G > 130 && p.B < 110 && p.R - p.B > 100) gold++;
+                }
+            }
+            return total == 0 ? 0 : (double)gold / total;
+        }
 
         private class Word
         {
@@ -572,6 +630,7 @@ namespace DofuxyaManager
                 }
                 report.AppendLine(System.IO.Path.GetFileName(args[i]) + " : " + reading.Summary()
                     + (reading.Note.Length > 0 ? " [" + reading.Note + "]" : ""));
+                if (reading.XpOmega > 0) report.AppendLine("  barre d'XP d'un perso oméga : " + reading.XpOmega);
                 foreach (string doubt in reading.Doubts) report.AppendLine("  écarté : " + doubt);
                 foreach (string unlocked in reading.Unlocked) report.AppendLine("  récompense de succès : " + unlocked);
                 foreach (string line in reading.ChatLines)
@@ -909,6 +968,20 @@ namespace DofuxyaManager
             // L'omega n'est pris que la ou il est ecrit en toutes lettres (fiche, fenetre de passage,
             // chat) : un nombre sur fond dore ou une icone mal lue donnaient des omegas inventes.
             if (reading.Omega > 0) reading.Level = 200;
+
+            // Barre d'XP d'un perso omega : « XP ▬▬ Ω 125 », le nombre sur une pastille doree tout en bas de la
+            // fenetre. Garde a part (XpOmega), pour relier la fenetre au bon perso du site seulement.
+            foreach (Word word in words)
+            {
+                if (word.Y < image.Height * 0.9) continue;
+                int value;
+                if (!int.TryParse(word.Text, out value) || value <= 0 || value > 9999) continue;
+                if (GoldShare(image, word) < 0.2) continue;
+                // La lecture de l'image entiere confond des chiffres (143 lu 145) : la pastille seule est relue
+                // par PP-OCRv5, et gardee seulement si cette lecture est sure.
+                int confirmed = ReadBadge(image, word);
+                if (confirmed > 0) reading.XpOmega = confirmed;
+            }
 
             // Chat : lignes commencant par une heure (« [17:28] … », souvent mal lue : « [17:281 »).
             foreach (string line in lines)

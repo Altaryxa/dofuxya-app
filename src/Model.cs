@@ -118,6 +118,10 @@ namespace DofuxyaManager
         public Reading LastReading;       // dernier releve de l'ecran (prototype), null si aucun
         // Perso du site choisi a la main entre homonymes, pour cette connexion seulement (null : aucun choix).
         public string SiteChoice;
+        // Pastille d'omega de la barre d'XP : derniere valeur lue et nombre de lectures completes de suite qui l'ont
+        // donnee (rattrapage prudent d'un omega rate, voir MainWindow.EffectiveValues).
+        public int XpOmegaSeen;
+        public int XpOmegaCount;
         public readonly List<string> Unlocked = new List<string>(); // succes vus debloques (session)
         public readonly List<string> Quests = new List<string>();   // quetes vues terminees (session)
 
@@ -132,6 +136,8 @@ namespace DofuxyaManager
         {
             SiteChoice = null;
             LastReading = null;
+            XpOmegaSeen = 0;
+            XpOmegaCount = 0;
             Unlocked.Clear();
             Quests.Clear();
         }

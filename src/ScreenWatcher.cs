@@ -36,10 +36,45 @@ namespace DofuxyaManager
         private readonly byte[][] cornerPending = new byte[4][];
         private readonly int[] cornerTries = new int[4];
 
+        // Fenetres qui viennent de changer de perso : pendant une minute, une lecture complete toutes les 5 s tant que
+        // la barre d'XP (ou la fiche) du nouveau perso n'est pas retrouvee, pour lire son niveau sans attendre la
+        // lecture complete suivante (l'ecran de chargement peut encore etre affiche au premier essai).
+        // Rempli depuis le fil de l'interface, lu par le fil de lecture.
+        private static readonly TimeSpan RefreshFor = TimeSpan.FromMinutes(1);
+        private static readonly TimeSpan RefreshEvery = TimeSpan.FromSeconds(5);
+        private readonly Dictionary<IntPtr, DateTime> refresh = new Dictionary<IntPtr, DateTime>();
+
+        public void Refresh(IntPtr hWnd)
+        {
+            lock (refresh) refresh[hWnd] = DateTime.UtcNow + RefreshFor;
+        }
+
+        // Vrai si une lecture complete est due pour cette fenetre apres un changement de perso. "lastRead" est sa
+        // derniere lecture complete et "found" dit si la barre d'XP ou la fiche y a ete trouvee.
+        private bool RefreshDue(IntPtr hWnd, DateTime lastRead, bool found)
+        {
+            lock (refresh)
+            {
+                DateTime until;
+                if (!refresh.TryGetValue(hWnd, out until)) return false;
+                if (DateTime.UtcNow > until) { refresh.Remove(hWnd); return false; }
+                // Premiere lecture apres le changement : toujours ; ensuite, seulement tant que rien n'est trouve.
+                if (until - RefreshFor > lastRead) return true;
+                if (found) { refresh.Remove(hWnd); return false; }
+                return DateTime.UtcNow - lastRead > RefreshEvery;
+            }
+        }
+
+        private static bool HasLevelZone(List<Watched> list)
+        {
+            return list.Exists(delegate(Watched w) { return w.Zone.Kind == "xp" || w.Zone.Kind == "fiche"; });
+        }
+
         // Renvoie un releve quand quelque chose a ete lu, sinon null.
         public Reading Tick(IntPtr hWnd, string name)
         {
-            if (hWnd != window || DateTime.UtcNow - lastFull > FullEvery) return Full(hWnd, name);
+            bool due = RefreshDue(hWnd, hWnd == window ? lastFull : DateTime.MinValue, hWnd == window && HasLevelZone(zones));
+            if (due || hWnd != window || DateTime.UtcNow - lastFull > FullEvery) return Full(hWnd, name);
 
             Reading reading = WatchCorners(hWnd, name);
             foreach (Watched watched in zones)
@@ -81,7 +116,9 @@ namespace DofuxyaManager
             using (Bitmap image = ScreenReader.CaptureWindow(hWnd))
             {
                 if (image == null) return null;
-                if (!background.TryGetValue(hWnd, out state) || DateTime.UtcNow - state.LastFull > BackgroundFullEvery)
+                bool known = background.TryGetValue(hWnd, out state);
+                if (!known || RefreshDue(hWnd, state.LastFull, HasLevelZone(state.Zones))
+                    || DateTime.UtcNow - state.LastFull > BackgroundFullEvery)
                 {
                     state = new Background { LastFull = DateTime.UtcNow };
                     background[hWnd] = state;

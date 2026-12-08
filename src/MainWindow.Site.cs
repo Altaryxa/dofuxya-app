@@ -149,6 +149,9 @@ namespace DofuxyaManager
                 if (sameClass.Count > 0 && sameClass.Count < left.Count) { left = sameClass; reason = "classe"; }
             }
             int level = window.LastReading != null ? window.LastReading.Level : 0;
+            int xpOmega = window.LastReading != null ? window.LastReading.XpOmega : 0;
+            // Pastille d'omega de la barre d'XP : le perso est niveau 200.
+            if (level == 0 && xpOmega > 0) level = 200;
             if (left.Count > 1 && level > 0)
             {
                 List<SiteCharacter> possible = left.FindAll(c => c.Level <= level);
@@ -157,6 +160,7 @@ namespace DofuxyaManager
                 if (possible.Count > 0 && possible.Count < left.Count) { left = possible; reason = "niveau"; }
             }
             int omega = window.LastReading != null ? window.LastReading.Omega : 0;
+            if (omega == 0) omega = xpOmega;
             if (left.Count > 1 && omega > 0)
             {
                 List<SiteCharacter> possible = left.FindAll(c => c.Omega <= omega);

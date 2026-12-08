@@ -256,6 +256,7 @@ namespace DofuxyaManager
                     if (window.Key != previousKey)
                     {
                         window.ResetSession();
+                        watcher.Refresh(window.Handle);
                         store.Load(window);
                     }
                     store.SyncClass(window);

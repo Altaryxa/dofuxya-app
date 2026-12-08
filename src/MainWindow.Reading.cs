@@ -120,12 +120,18 @@ namespace DofuxyaManager
         private bool Apply(GameWindow window, Reading result)
         {
             if (window == null || result == null || !windows.Contains(window)) return false;
-            string before = window.LastReading != null ? window.LastReading.Values() : "";
+            string before = window.LastReading != null ? window.LastReading.Values() + "/" + window.LastReading.XpOmega : "";
             NoteDoubts(window, result);
+            // Pastille d'omega lue par cette lecture (avant de reprendre les valeurs du releve precedent).
+            if (result.XpOmega > 0)
+            {
+                if (result.XpOmega == window.XpOmegaSeen) window.XpOmegaCount++;
+                else { window.XpOmegaSeen = result.XpOmega; window.XpOmegaCount = 1; }
+            }
             result.KeepFrom(window.LastReading);
             window.LastReading = result;
             bool events = NoteChatEvents(window, result) | NoteUnlocked(window, result);
-            return result.Values() != before || events;
+            return result.Values() + "/" + result.XpOmega != before || events;
         }
 
         // Lectures ecartees, notees une fois (une ligne douteuse reste visible dans le chat d'une lecture a l'autre).
@@ -285,12 +291,13 @@ namespace DofuxyaManager
                 Dictionary<string, object> item = new Dictionary<string, object>();
                 item["name"] = window.Name;
                 if (match.Character != null) item["id"] = match.Character.Id;
-                Reading r = window.LastReading;
+                int level, omega;
+                string values = EffectiveValues(window, match, out level, out omega);
                 string sent;
-                if (r != null && (!sentValues.TryGetValue(key, out sent) || sent != r.Values()))
+                if (values != null && (!sentValues.TryGetValue(key, out sent) || sent != values))
                 {
-                    if (r.Level > 0) item["level"] = r.Level;
-                    if (r.Omega > 0) item["omega"] = r.Omega;
+                    if (level > 0) item["level"] = level;
+                    if (omega > 0) item["omega"] = omega;
                 }
                 List<string> achievements = Unsent(window.Unlocked.ConvertAll(GameWindow.BaseName), sentUnlocked, key);
                 if (achievements.Count > 0) item["achievements"] = achievements;
@@ -302,6 +309,30 @@ namespace DofuxyaManager
                 }
             }
             return readings;
+        }
+
+        // Niveau et omega a envoyer pour une fenetre (« niveau/omega »), ou null sans releve. L'omega vient de ce qui est
+        // ecrit en toutes lettres (fiche, fenetre de passage, chat). Rattrapage d'un passage rate : la pastille de la
+        // barre d'XP compte si deux lectures completes de suite l'ont lue avec la meme valeur (chacune sure et identique
+        // a trois tailles, voir ScreenReader.ReadBadge), que la fenetre est reliee a son perso du site et qu'elle depasse
+        // l'omega du site (un omega ne redescend jamais sur le site : une lecture douteuse n'est jamais envoyee).
+        private static string EffectiveValues(GameWindow window, SiteMatch match, out int level, out int omega)
+        {
+            Reading r = window.LastReading;
+            level = r != null ? r.Level : 0;
+            omega = r != null ? r.Omega : 0;
+            if (omega == 0 && match.Character != null && window.XpOmegaCount >= 2)
+            {
+                int site = match.Character.Omega;
+                int seen = window.XpOmegaSeen;
+                if (seen > site)
+                {
+                    omega = seen;
+                    level = 200;
+                }
+            }
+            if (r == null && omega == 0) return null;
+            return level + "/" + omega;
         }
 
         // Cle de ce qui a deja ete envoye pour une fenetre : le perso du site s'il est connu (deux homonymes ne se
@@ -319,8 +350,11 @@ namespace DofuxyaManager
             Dictionary<string, string> values = new Dictionary<string, string>();
             foreach (GameWindow window in NamedWindows())
             {
-                if (window.IsRetro || window.LastReading == null) continue;
-                values[SentKey(window, MatchSite(window))] = window.LastReading.Values();
+                if (window.IsRetro) continue;
+                SiteMatch match = MatchSite(window);
+                int level, omega;
+                string effective = EffectiveValues(window, match, out level, out omega);
+                if (effective != null) values[SentKey(window, match)] = effective;
             }
             sending = true;
             string site = settings.SiteUrl;

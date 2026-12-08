@@ -266,8 +266,11 @@ namespace DofuxyaManager
                 nameText.Text = window.Name + " ⚠";
                 nameText.Foreground = Ui.Paint(Ui.ColWarning);
                 nameText.Cursor = Cursors.Hand;
-                Ui.SetTip(nameText, "Plusieurs persos « " + window.Name + " » sur le site : clique pour choisir le bon. "
-                    + "Rien n'est envoyé au site pour cette fenêtre tant que ce n'est pas choisi.");
+                bool levelRead = window.LastReading != null && (window.LastReading.Level > 0 || window.LastReading.Omega > 0);
+                Ui.SetTip(nameText, "Plusieurs persos « " + window.Name + " » sur le site"
+                    + (levelRead ? ", que le niveau lu ne départage pas" : " : niveau pas encore lu à l'écran (barre d'XP "
+                        + "ou fiche Caractéristiques visibles, il se relie alors tout seul)")
+                    + ". Clique pour choisir le bon. Rien n'est envoyé au site pour cette fenêtre tant que ce n'est pas réglé.");
                 nameText.MouseLeftButtonUp += delegate { OpenSiteChoiceMenu(window, nameText); };
                 siteDetail = " · " + siteMatch.Candidates.Count + " persos, choisir";
                 detailColor = Ui.ColWarning;
