@@ -124,7 +124,7 @@ namespace DofuxyaManager
             get { return Game + "\t" + Name; }
         }
 
-        // Retient un succes debloque (« nom » ou « nom (catégorie) ») s'il n'est pas deja connu, meme
+        // Retient un succes debloque (« nom » ou « nom · catégorie ») s'il n'est pas deja connu, meme
         // vu par un autre moyen (chat, notification, fenetre des recompenses). Renvoie true si nouveau.
         public bool AddUnlocked(string achievement)
         {
@@ -152,11 +152,16 @@ namespace DofuxyaManager
             return true;
         }
 
-        // Nom d'un succes sans sa categorie (« nom (catégorie) » -> « nom »).
+        // Separe le nom d'un succes de la categorie lue dans la fenetre des recompenses. Pas « nom (catégorie) » :
+        // beaucoup de noms du jeu finissent par une parenthese (« Arène Vitrifiée (Aventure) », « … (Hardi) »),
+        // qui fait partie du nom ; aucun nom du jeu ne contient « · ».
+        public const string CategoryMark = " · ";
+
+        // Nom d'un succes sans sa categorie (« nom · catégorie » -> « nom »), parentheses du nom gardees.
         public static string BaseName(string achievement)
         {
-            int paren = achievement.LastIndexOf(" (");
-            return paren > 0 ? achievement.Substring(0, paren) : achievement;
+            int mark = achievement.LastIndexOf(CategoryMark, StringComparison.Ordinal);
+            return mark > 0 ? achievement.Substring(0, mark) : achievement;
         }
 
         // Faux tant que la fenetre n'affiche pas de personnage (connexion, choix du personnage).

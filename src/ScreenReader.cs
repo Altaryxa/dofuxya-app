@@ -25,7 +25,7 @@ namespace DofuxyaManager
         public readonly List<string> Events = new List<string>();
         // Lignes du chat visibles (texte apres l'heure), pour reperer les nouvelles d'une lecture a l'autre.
         public readonly List<string> ChatLines = new List<string>();
-        // Succes debloques lus a l'ecran (« nom (catégorie) ») : notification, fenetre des recompenses.
+        // Succes debloques lus a l'ecran (« nom » ou « nom · catégorie ») : notification, fenetre des recompenses.
         public readonly List<string> Unlocked = new List<string>();
         // Lectures ecartees faute d'accord entre les lectures a plusieurs tailles (journal seulement).
         public readonly List<string> Doubts = new List<string>();
@@ -892,7 +892,7 @@ namespace DofuxyaManager
                 title.Sort(delegate(Word a, Word b) { return a.X.CompareTo(b.X); });
                 StringBuilder label = new StringBuilder();
                 foreach (Word part in title) label.Append(label.Length > 0 ? " " : "").Append(part.Text);
-                reading.Unlocked.Add(label + " (" + category.Text + ")");
+                reading.Unlocked.Add(label + GameWindow.CategoryMark + category.Text);
             }
 
             // Barre d'XP : « NIV. 152 » (sans omega ; l'omega y est une icone, pas lue).
