@@ -8,7 +8,7 @@ namespace DofuxyaManager
 {
     // Lecture d'ecran (F-50, reservee a l'auteur : visible seulement avec « lecture_ecran=1 » dans
     // reglages.txt). Elle ne lit que le niveau et l'omega, les succes debloques et les quetes terminees,
-    // et envoie ce qui change au site, sans confirmation, au plus une fois par minute.
+    // et envoie ce qui change au site, sans confirmation, dans les secondes qui suivent un succes, une quete ou un passage de niveau, sinon une fois par minute.
     // Journaux (aucune image) dans %AppData%\Dofuxya : evenements.txt (messages retenus),
     // lecture-continue.txt (cout de la lecture continue), lectures-douteuses.txt (lectures ecartees
     // faute d'accord entre les lectures a plusieurs tailles, texte seulement).
@@ -187,6 +187,7 @@ namespace DofuxyaManager
             if (fresh.Count == 0) return false;
             StringBuilder log = new StringBuilder();
             string message = null;
+            bool credited = false;
             foreach (string line in fresh)
             {
                 string kind = "chat";
@@ -199,12 +200,14 @@ namespace DofuxyaManager
                     kind = "succès";
                     if (!window.AddUnlocked(achievement)) { result.Events.Add(line); continue; }
                     message = window.Name + " : succès « " + achievement + " » débloqué.";
+                    SendSoon();
                 }
                 else if (quest != null)
                 {
                     kind = "quête";
                     if (!window.AddQuest(quest)) { result.Events.Add(line); continue; }
                     message = window.Name + " : quête « " + quest + " » terminée.";
+                    SendSoon();
                 }
                 else if (ScreenReader.LevelUpOf(line, window.Name, out value, out omega))
                 {
@@ -212,13 +215,92 @@ namespace DofuxyaManager
                     if (omega && value > result.Omega) { result.Omega = value; result.Level = 200; }
                     if (!omega && value <= 200 && value > result.Level) result.Level = value;
                     message = window.Name + " : " + (omega ? "oméga " : "niveau ") + value + ".";
+                    SendSoon();
+                }
+                else if (NoteCrossLine(line, log) != null)
+                {
+                    credited = true;
                 }
                 log.Append(DataLog.Line(window.Name, kind, line));
                 result.Events.Add(line);
             }
             DataLog.Append("evenements.txt", log.ToString());
-            lastMessage = message ?? window.Name + " : " + fresh[fresh.Count - 1];
+            if (message != null) lastMessage = message;
+            else if (!credited) lastMessage = window.Name + " : " + fresh[fresh.Count - 1];
             return true;
+        }
+
+        // Annonces du chat qui nomment un de mes persos (« Bloodesh a déverrouillé le succès [Y] », « Altaryxa vient de
+        // passer Oméga 126 ») : la fenetre qui les lit n'est pas forcement celle du perso, dont le chat peut defiler avant
+        // d'etre lu. Creditees au perso nomme une fois lues deux fois (deux fenetres, ou deux lectures) : un succes ou un
+        // niveau mal lu ne s'efface pas du site. Cle : perso, puis succes ou valeur.
+        private readonly Dictionary<string, int> crossVotes = new Dictionary<string, int>();
+
+        // Mon perso nomme au debut d'une ligne du chat (premiers mots, bruit de lecture tolere : « Evalyricsa », « Klyha »).
+        private GameWindow NamedIn(string before)
+        {
+            string[] tokens = before.Split(new char[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+            for (int i = 0; i < tokens.Length && i < 3; i++)
+            {
+                string token = ScreenReader.ChatKey(tokens[i]);
+                if (token.Length < 3) continue;
+                foreach (GameWindow window in NamedWindows())
+                {
+                    if (window.IsRetro) continue;
+                    string name = ScreenReader.ChatKey(window.Name);
+                    if (token == name || (token.Length == name.Length + 1 && token.StartsWith(name)
+                        && "aα".IndexOf(token[token.Length - 1]) >= 0)) return window;
+                }
+            }
+            return null;
+        }
+
+        private bool CrossVote(string key)
+        {
+            int count;
+            crossVotes.TryGetValue(key, out count);
+            crossVotes[key] = ++count;
+            if (crossVotes.Count > 2000) crossVotes.Clear();
+            return count == 2;
+        }
+
+        // Ligne nouvelle d'un chat : si elle annonce un succes ou un passage pour un de mes persos, le lui credite
+        // (a la deuxieme lecture). Renvoie la fenetre creditee, ou null.
+        private GameWindow NoteCrossLine(string line, StringBuilder log)
+        {
+            string before;
+            string achievement = ScreenReader.OtherUnlocked(line, out before);
+            if (achievement != null)
+            {
+                GameWindow target = NamedIn(before);
+                if (target == null) return null;
+                if (!CrossVote(target.Key + "\ts\t" + ScreenReader.ChatKey(achievement))) return null;
+                if (!target.AddUnlocked(achievement)) return null;
+                log.Append(DataLog.Line(target.Name, "succès", line));
+                lastMessage = target.Name + " : succès « " + achievement + " » débloqué.";
+                SendSoon();
+                return target;
+            }
+            string named;
+            int value;
+            bool omega;
+            if (ScreenReader.LevelUpAny(line, out named, out value, out omega))
+            {
+                GameWindow target = NamedIn(named);
+                if (target == null || (!omega && value > 200)) return null;
+                if (!CrossVote(target.Key + (omega ? "\to\t" : "\tn\t") + value)) return null;
+                Reading reading = target.LastReading;
+                if (reading == null) target.LastReading = reading = new Reading { At = DateTime.Now };
+                bool raised = false;
+                if (omega && value > reading.Omega) { reading.Omega = value; reading.Level = 200; raised = true; }
+                if (!omega && value > reading.Level && reading.Omega == 0) { reading.Level = value; raised = true; }
+                if (!raised) return null;
+                log.Append(DataLog.Line(target.Name, omega ? "oméga" : "niveau", line));
+                lastMessage = target.Name + " : " + (omega ? "oméga " : "niveau ") + value + ".";
+                SendSoon();
+                return target;
+            }
+            return null;
         }
 
         // Succes lus dans la notification ou la fenetre des recompenses : retenus pour le perso, notes une fois.
@@ -228,6 +310,7 @@ namespace DofuxyaManager
             foreach (string unlocked in result.Unlocked)
             {
                 if (!window.AddUnlocked(unlocked)) continue;
+                SendSoon();
                 log.Append(DataLog.Line(window.Name, "succès", unlocked));
                 lastMessage = window.Name + " : succès « " + unlocked + " » débloqué.";
             }
@@ -237,7 +320,7 @@ namespace DofuxyaManager
 
         // ---------- Envoi au site ----------
         // Ce qui a change depuis le dernier envoi (niveau, omega, succes debloques, quetes terminees)
-        // part tout seul, au plus une fois par minute, si l'outil est lie au site.
+        // part tout seul si l'outil est lie au site : 3 s apres un succes, une quete ou un passage lu, sinon une fois par minute.
 
         private const int SendEvery = 60;
         private int sendTick;
@@ -246,12 +329,23 @@ namespace DofuxyaManager
         private readonly Dictionary<string, HashSet<string>> sentUnlocked = new Dictionary<string, HashSet<string>>();
         private readonly Dictionary<string, HashSet<string>> sentQuests = new Dictionary<string, HashSet<string>>();
 
+        // Un succes, une quete, un niveau ou un omega de mes persos vient d'etre lu : envoi dans 3 secondes (le temps de
+        // reunir les autres lignes de la meme salve), sans attendre l'envoi de chaque minute.
+        private const int SendDelay = 3;
+
+        private void SendSoon()
+        {
+            if (sendTick < SendEvery - SendDelay) sendTick = SendEvery - SendDelay;
+        }
+
         // Appele chaque seconde par la lecture continue.
         private void AutoSendTick()
         {
             if (++sendTick < SendEvery) return;
+            // Envoi precedent pas encore termine : on reessaie a la seconde suivante.
+            if (sending) { sendTick = SendEvery - 1; return; }
             sendTick = 0;
-            if (!sending && SiteLink.IsLinkedTo(settings.SiteUrl)) SendToSite();
+            if (SiteLink.IsLinkedTo(settings.SiteUrl)) SendToSite();
         }
 
         // Noms pas encore envoyes pour ce perso (50 au plus).

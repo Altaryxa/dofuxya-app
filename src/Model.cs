@@ -146,16 +146,33 @@ namespace DofuxyaManager
         // vu par un autre moyen (chat, notification, fenetre des recompenses). Renvoie true si nouveau.
         public bool AddUnlocked(string achievement)
         {
+            // Nom coupe par le jeu (notification trop etroite) : le site ne le reconnaitrait pas, le chat donne le nom entier.
+            string trimmed = achievement.TrimEnd();
+            if (trimmed.EndsWith("..") || trimmed.EndsWith("…")) return false;
             string key = ScreenReader.ChatKey(BaseName(achievement));
             foreach (string known in Unlocked)
             {
-                if (ScreenReader.ChatKey(BaseName(known)) != key) continue;
+                if (!SameName(ScreenReader.ChatKey(BaseName(known)), key)) continue;
                 // On garde la forme la plus complete (avec la catégorie).
                 if (achievement.Length > known.Length) Unlocked[Unlocked.IndexOf(known)] = achievement;
                 return false;
             }
             Unlocked.Add(achievement);
             return true;
+        }
+
+        // Deux noms lus a l'ecran designent le meme succes : meme forme, ou une lettre d'ecart pour un nom d'au moins
+        // 10 lettres (« Cachette du i Vent Voyageur » et « Cachette du Vent Voyageur »), comme le site les rattache.
+        private static bool SameName(string a, string b)
+        {
+            if (a == b) return true;
+            if (a.Length < 10 || b.Length < 10 || Math.Abs(a.Length - b.Length) > 1) return false;
+            int i = 0;
+            while (i < a.Length && i < b.Length && a[i] == b[i]) i++;
+            int ja = a.Length - 1, jb = b.Length - 1;
+            while (ja >= i && jb >= i && a[ja] == b[jb]) { ja--; jb--; }
+            // Ce qui differe tient en une lettre (en trop, en moins ou remplacee).
+            return ja - i < 1 && jb - i < 1;
         }
 
         // Retient une quete terminee si elle n'est pas deja connue. Renvoie true si nouvelle.

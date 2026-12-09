@@ -93,7 +93,7 @@ namespace DofuxyaManager
                         settings.Save();
                     }, "L'outil lit à l'écran des fenêtres Dofus le niveau et l'oméga, les succès débloqués et les "
                         + "quêtes terminées (chat, notifications), sans rien envoyer au jeu. Si l'outil est lié au "
-                        + "site, ce qui change y part tout seul, au plus une fois par minute. Les messages retenus "
+                        + "site, ce qui change y part tout seul : dans les secondes qui suivent un succès, une quête ou un passage de niveau, sinon une fois par minute. Les messages retenus "
                         + "sont notés dans evenements.txt ; aucune image n'est gardée."));
                 page.Children.Add(MakeOption("Assistant de forgemagie (atelier)", settings.ForgeAssistant, delegate(bool value)
                     {

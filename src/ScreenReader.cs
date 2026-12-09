@@ -996,7 +996,13 @@ namespace DofuxyaManager
         // « X a déverrouillé le succès [Y] » et ne correspondent pas) ;
         // « Osmalie vient de passer au niveau 92. » ou « Osmalie vient de passer Oméga 45. ».
         private static readonly Regex OwnAchievement = new Regex(
-            @"succ\S{0,2}s\s+d\S{0,2}verrouill\S{0,2}\s*:?\s*\[([^\]]+)", RegexOptions.IgnoreCase);
+            @"succ\S{0,2}s\s+d\S{0,2}v\S{0,2}rrouill\S{0,2}\s*:?\s*\[([^\]]+)", RegexOptions.IgnoreCase);
+        // Annonce pour un autre perso (groupe, guilde) : « Bloodesh a déverrouillé le succès [Y] », lue avec du bruit
+        // (« Neaze a 1 déverrouillé », « Evalyricsa déverrouillé », « , Anthyze : α déverrouillé »). Groupe 1 : ce
+        // qui precede « déverrouillé » (le nom s'y cherche), groupe 2 : le nom du succes.
+        private static readonly Regex OtherAchievement = new Regex(
+            @"^(.{2,40}?)\s*d\S{0,2}v\S{0,2}rrouill\S{0,3}\s+(?:\S{1,2}\s+)?l\S{0,2}s?\s+succ\S{0,3}\s*\S?\s*\[([^\]]+)",
+            RegexOptions.IgnoreCase);
         private static readonly Regex LevelUp = new Regex(
             @"(\S+)\s+vient\s+de\s+passer\s+(?:au\s+niveau\s*:?\s*)?(om\S{0,2}ga\s*:?\s*)?(\d{1,4})", RegexOptions.IgnoreCase);
 
@@ -1025,6 +1031,31 @@ namespace DofuxyaManager
             string name = match.Groups[1].Value.Trim();
             if ((name.EndsWith(")") && name.IndexOf('(') < 0) || name.EndsWith("|")) name = name.Substring(0, name.Length - 1).TrimEnd();
             return name;
+        }
+
+        // Annonce d'un succes pour un perso nomme : le debut de ligne (ou chercher le nom) et le succes, ou null.
+        public static string OtherUnlocked(string line, out string before)
+        {
+            before = null;
+            Match match = OtherAchievement.Match(line);
+            if (!match.Success) return null;
+            before = match.Groups[1].Value;
+            string name = match.Groups[2].Value.Trim();
+            if ((name.EndsWith(")") && name.IndexOf('(') < 0) || name.EndsWith("|")) name = name.Substring(0, name.Length - 1).TrimEnd();
+            return name;
+        }
+
+        // Passage de niveau ou d'omega annonce dans le chat : le nom lu et la valeur, ou false.
+        public static bool LevelUpAny(string line, out string name, out int value, out bool omega)
+        {
+            name = null;
+            value = 0;
+            omega = false;
+            Match match = LevelUp.Match(line);
+            if (!match.Success) return false;
+            name = match.Groups[1].Value;
+            omega = match.Groups[2].Success;
+            return int.TryParse(match.Groups[3].Value, out value) && value > 0;
         }
 
         // Passage de niveau du perso nomme : renvoie true et la valeur (omega ou niveau).
