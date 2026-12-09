@@ -255,6 +255,46 @@ namespace DofuxyaManager
             return null;
         }
 
+        // Succes dont le nom est sur : lu dans la notification d'un de mes persos, ou credite apres deux lectures. Une
+        // annonce du chat qui en nomme un pour un de mes persos suffit alors d'une seule lecture (le nom du perso, lui,
+        // doit etre exact : voir NamedIn). Cle : lettres du nom, sans categorie.
+        private readonly HashSet<string> sureAchievements = new HashSet<string>();
+
+        // Annonces lues une seule fois pour un succes pas encore sur : creditees si son nom le devient dans les 10 minutes.
+        private sealed class PendingCross
+        {
+            public GameWindow Target;
+            public string Achievement;
+            public string Line;
+            public DateTime At;
+        }
+        private readonly List<PendingCross> pendingCross = new List<PendingCross>();
+
+        private static string AchievementKey(string achievement)
+        {
+            return ScreenReader.ChatKey(GameWindow.BaseName(achievement));
+        }
+
+        // Le nom de ce succes est sur : credite les annonces en attente qui le nomment.
+        private void MarkSure(string achievement)
+        {
+            string key = AchievementKey(achievement);
+            if (key.Length == 0) return;
+            if (sureAchievements.Count > 2000) sureAchievements.Clear();
+            sureAchievements.Add(key);
+            StringBuilder log = new StringBuilder();
+            pendingCross.RemoveAll(p => (DateTime.Now - p.At).TotalMinutes > 10);
+            foreach (PendingCross pending in pendingCross.FindAll(p => AchievementKey(p.Achievement) == key))
+            {
+                pendingCross.Remove(pending);
+                if (!pending.Target.AddUnlocked(pending.Achievement)) continue;
+                log.Append(DataLog.Line(pending.Target.Name, "succès", pending.Line));
+                lastMessage = pending.Target.Name + " : succès « " + pending.Achievement + " » débloqué.";
+                SendSoon();
+            }
+            DataLog.Append("evenements.txt", log.ToString());
+        }
+
         private bool CrossVote(string key)
         {
             int count;
@@ -265,7 +305,7 @@ namespace DofuxyaManager
         }
 
         // Ligne nouvelle d'un chat : si elle annonce un succes ou un passage pour un de mes persos, le lui credite
-        // (a la deuxieme lecture). Renvoie la fenetre creditee, ou null.
+        // (a la deuxieme lecture, ou des la premiere pour un succes dont le nom est sur). Renvoie la fenetre creditee, ou null.
         private GameWindow NoteCrossLine(string line, StringBuilder log)
         {
             string before;
@@ -274,11 +314,18 @@ namespace DofuxyaManager
             {
                 GameWindow target = NamedIn(before);
                 if (target == null) return null;
-                if (!CrossVote(target.Key + "\ts\t" + ScreenReader.ChatKey(achievement))) return null;
+                bool second = CrossVote(target.Key + "\ts\t" + ScreenReader.ChatKey(achievement));
+                if (!second && !sureAchievements.Contains(AchievementKey(achievement)))
+                {
+                    if (pendingCross.Count > 200) pendingCross.RemoveAt(0);
+                    pendingCross.Add(new PendingCross { Target = target, Achievement = achievement, Line = line, At = DateTime.Now });
+                    return null;
+                }
                 if (!target.AddUnlocked(achievement)) return null;
                 log.Append(DataLog.Line(target.Name, "succès", line));
                 lastMessage = target.Name + " : succès « " + achievement + " » débloqué.";
                 SendSoon();
+                if (second) MarkSure(achievement);
                 return target;
             }
             string named;
@@ -310,6 +357,7 @@ namespace DofuxyaManager
             foreach (string unlocked in result.Unlocked)
             {
                 if (!window.AddUnlocked(unlocked)) continue;
+                MarkSure(unlocked);
                 SendSoon();
                 log.Append(DataLog.Line(window.Name, "succès", unlocked));
                 lastMessage = window.Name + " : succès « " + unlocked + " » débloqué.";
@@ -381,6 +429,9 @@ namespace DofuxyaManager
                 // reliee envoie l'identifiant de son perso, que le site prefere au nom.
                 SiteMatch match = MatchSite(window);
                 if (match.Ambiguous || match.Reason == "aucun") continue;
+                // Liste des persos du site pas encore recue (demarrage, reponse vide) : la fenetre n'est reliee a rien et
+                // partirait avec son seul nom, que le site refuse si deux persos le portent. On attend la liste.
+                if (match.Character == null && siteCharacters.Count == 0) continue;
                 string key = SentKey(window, match);
                 Dictionary<string, object> item = new Dictionary<string, object>();
                 item["name"] = window.Name;
@@ -473,8 +524,17 @@ namespace DofuxyaManager
                     }
                     else
                     {
+                        // Releves sans identifiant refuses par le site (plusieurs persos de ce nom) : rien n'est marque
+                        // envoye, ils repartiront avec l'identifiant une fois la fenetre reliee a son perso.
+                        List<string> refused = SiteLink.Texts(answer, "ambiguous");
+                        StringBuilder log = new StringBuilder();
                         foreach (Dictionary<string, object> item in readings)
                         {
+                            if (!item.ContainsKey("id") && refused.Exists(n => string.Equals(n, Convert.ToString(item["name"]), StringComparison.OrdinalIgnoreCase)))
+                            {
+                                log.Append(DataLog.Line(Convert.ToString(item["name"]), "envoi", "refusé par le site (plusieurs persos de ce nom, relevé sans identifiant) : sera renvoyé"));
+                                continue;
+                            }
                             string name = Convert.ToString(item.ContainsKey("id") ? item["id"] : item["name"]);
                             string value;
                             if (values.TryGetValue(name, out value)) sentValues[name] = value;
@@ -482,6 +542,7 @@ namespace DofuxyaManager
                             if (item.TryGetValue("achievements", out list)) MarkSent(sentUnlocked, name, list);
                             if (item.TryGetValue("quests", out list)) MarkSent(sentQuests, name, list);
                         }
+                        DataLog.Append("evenements.txt", log.ToString());
                         lastMessage = SendSummary(answer);
                     }
                     UpdateStatus();
@@ -500,7 +561,7 @@ namespace DofuxyaManager
             List<string> unknownQuests = SiteLink.Texts(answer, "unknownQuests");
             if (unknownQuests.Count > 0) text += " Quêtes non reconnues : " + string.Join(", ", unknownQuests.ToArray()) + ".";
             List<string> ambiguous = SiteLink.Texts(answer, "ambiguous");
-            if (ambiguous.Count > 0) text += " Plusieurs persos du même nom, rien appliqué : " + string.Join(", ", ambiguous.ToArray()) + ".";
+            if (ambiguous.Count > 0) text += " Plusieurs persos du même nom, renvoyé plus tard : " + string.Join(", ", ambiguous.ToArray()) + ".";
             return text;
         }
     }
