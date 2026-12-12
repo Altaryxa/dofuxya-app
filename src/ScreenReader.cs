@@ -80,7 +80,7 @@ namespace DofuxyaManager
         {
             "feca", "osamodas", "enutrof", "sram", "xelor", "ecaflip", "eniripsa", "iop", "cra", "sadida",
             "sacrieur", "pandawa", "roublard", "zobal", "steamer", "eliotrope", "huppermage", "ouginak",
-            "forgelance",
+            "forgelance", "bellaphone",
         };
 
         // Categories du panneau des succes (fenetre des recompenses : « Temple Céleste … Exploration »).
@@ -925,6 +925,21 @@ namespace DofuxyaManager
                 row.Sort(delegate(Word a, Word b) { return a.X.CompareTo(b.X); });
                 StringBuilder label = new StringBuilder();
                 foreach (Word part in row) label.Append(label.Length > 0 ? " " : "").Append(part.Text);
+                // Nom long passe a la ligne : « Échos Hiératiques » puis « (Aventure) » juste dessous.
+                Word next = null;
+                foreach (Word other in words)
+                {
+                    if (other.Y <= first.Y + first.H * 0.6 || other.Y > first.Y + first.H * 2.2) continue;
+                    if (other.X < anchor.X - 30 || other.X > anchor.X + 420) continue;
+                    if (next == null || other.Y < next.Y || (SameRow(other, next) && other.X < next.X)) next = other;
+                }
+                if (next != null && next.Text.StartsWith("("))
+                {
+                    List<Word> more = below.FindAll(delegate(Word w) { return SameRow(w, next); });
+                    if (more.Count == 0) more.Add(next);
+                    more.Sort(delegate(Word a, Word b) { return a.X.CompareTo(b.X); });
+                    foreach (Word part in more) label.Append(' ').Append(part.Text);
+                }
                 if (label.Length > 1) reading.Unlocked.Add(label.ToString());
             }
 
@@ -1026,11 +1041,27 @@ namespace DofuxyaManager
         public static string UnlockedAchievement(string line)
         {
             Match match = OwnAchievement.Match(line);
-            if (!match.Success) return null;
-            // Le crochet fermant est souvent lu « ) » ou « | » (sans parenthese ouvrante dans le nom).
-            string name = match.Groups[1].Value.Trim();
+            return match.Success ? ClosedName(line, match.Groups[1]) : null;
+        }
+
+        // Nom entre crochets d'une ligne du chat. Le crochet fermant est souvent lu « ) » ou « | » (sans parenthese
+        // ouvrante dans le nom). Sans aucun signe de fin, la ligne est coupee au bord du chat
+        // (« [Échos Hiératiques (Aventu ») : le nom est rendu termine par « … », que GameWindow.AddUnlocked refuse
+        // (« Échos Hiératiques » est aussi le nom d'un autre succes, celui du mode normal).
+        private static readonly Regex NameTail = new Regex(@"^(.*?[\)\|])[\s\.\d\W]*$");
+
+        private static string ClosedName(string line, Group group)
+        {
+            string name = group.Value.Trim();
+            int end = group.Index + group.Length;
+            if (end >= line.Length || line[end] != ']')
+            {
+                Match tail = NameTail.Match(name);
+                if (!tail.Success) return name.Length > 0 ? name + "…" : null;
+                name = tail.Groups[1].Value.TrimEnd();
+            }
             if ((name.EndsWith(")") && name.IndexOf('(') < 0) || name.EndsWith("|")) name = name.Substring(0, name.Length - 1).TrimEnd();
-            return name;
+            return name.Length > 0 ? name : null;
         }
 
         // Annonce d'un succes pour un perso nomme : le debut de ligne (ou chercher le nom) et le succes, ou null.
@@ -1040,9 +1071,7 @@ namespace DofuxyaManager
             Match match = OtherAchievement.Match(line);
             if (!match.Success) return null;
             before = match.Groups[1].Value;
-            string name = match.Groups[2].Value.Trim();
-            if ((name.EndsWith(")") && name.IndexOf('(') < 0) || name.EndsWith("|")) name = name.Substring(0, name.Length - 1).TrimEnd();
-            return name;
+            return ClosedName(line, match.Groups[2]);
         }
 
         // Passage de niveau ou d'omega annonce dans le chat : le nom lu et la valeur, ou false.

@@ -28,13 +28,18 @@ namespace DofuxyaManager
         private readonly List<Watched> zones = new List<Watched>();
         // Notification « Succès déverrouillé » : elle apparait quelques secondes dans un coin de la
         // fenetre, sur fond jaune vif. Chaque seconde, on mesure seulement la part de jaune de chaque
-        // coin ; son texte est lu quand cette part bondit (au plus une fois toutes les 3 s par coin), une fois
-        // l'image du coin stable d'une seconde a l'autre (fin de l'apparition animee ; au plus 3 s d'attente).
-        private static readonly TimeSpan CornerPause = TimeSpan.FromSeconds(3);
-        private readonly double[] cornerYellow = new double[4];
-        private readonly DateTime[] cornerRead = new DateTime[4];
-        private readonly byte[][] cornerPending = new byte[4][];
-        private readonly int[] cornerTries = new int[4];
+        // coin ; son texte est lu quand une notification y est (assez de jaune) et que le coin ne montre plus ce qui a
+        // ete lu la derniere fois (nouvelle notification, ou une autre qui prend sa place quand plusieurs succes
+        // tombent a la suite), une fois l'image du coin stable d'une seconde a l'autre (fin de l'apparition animee ;
+        // au plus 3 s d'attente).
+        private class CornerState
+        {
+            public readonly byte[][] Pending = new byte[4][];   // empreinte en attente de stabilite
+            public readonly byte[][] Read = new byte[4][];      // empreinte lue en dernier (null : pas de notification)
+            public readonly int[] Tries = new int[4];
+        }
+
+        private readonly CornerState front = new CornerState();
 
         // Fenetres qui viennent de changer de perso : pendant une minute, une lecture complete toutes les 5 s tant que
         // la barre d'XP (ou la fiche) du nouveau perso n'est pas retrouvee, pour lire son niveau sans attendre la
@@ -68,6 +73,121 @@ namespace DofuxyaManager
         private static bool HasLevelZone(List<Watched> list)
         {
             return list.Exists(delegate(Watched w) { return w.Zone.Kind == "xp" || w.Zone.Kind == "fiche"; });
+        }
+
+        // Salve de succes : des qu'un succes d'un de mes persos est lu, les coins de toutes les fenetres en arriere-plan
+        // sont surveilles chaque seconde pendant 30 s, pour lire la notification de chaque perso (le chat, partage par
+        // le groupe, ne garde pas toutes les lignes d'une grosse salve). Rempli depuis le fil de l'interface.
+        private static readonly TimeSpan BurstFor = TimeSpan.FromSeconds(30);
+        private long burstUntil;
+
+        public void Burst()
+        {
+            System.Threading.Interlocked.Exchange(ref burstUntil, (DateTime.UtcNow + BurstFor).Ticks);
+        }
+
+        public bool InBurst
+        {
+            get { return DateTime.UtcNow.Ticks < System.Threading.Interlocked.Read(ref burstUntil); }
+        }
+
+        private readonly Dictionary<IntPtr, CornerState> backCorners = new Dictionary<IntPtr, CornerState>();
+
+        // Notifications de succes des fenetres en arriere-plan (capturees meme cachees). Une lecture par fenetre
+        // qui en montre une nouvelle, null pour les autres.
+        public Reading[] SweepToasts(IntPtr[] handles, string[] names)
+        {
+            Reading[] readings = new Reading[handles.Length];
+            CornerState[] states = new CornerState[handles.Length];
+            for (int n = 0; n < handles.Length; n++)
+            {
+                if (!backCorners.TryGetValue(handles[n], out states[n])) backCorners[handles[n]] = states[n] = new CornerState();
+            }
+            // Captures de toutes les fenetres a la fois : les notifications s'y succedent toutes les 2 s environ, une
+            // fenetre apres l'autre les ferait rater. Le texte est lu ensuite, une fenetre apres l'autre (un seul
+            // moteur de lecture).
+            Bitmap[] images = new Bitmap[handles.Length];
+            Bitmap[][] parts = new Bitmap[handles.Length][];
+            System.Threading.Tasks.Parallel.For(0, handles.Length, delegate(int n)
+            {
+                Bitmap image = ScreenReader.CaptureWindow(handles[n]);
+                if (image == null) return;
+                images[n] = image;
+                Rectangle[] corners = ScreenReader.Corners(handles[n]);
+                parts[n] = new Bitmap[corners.Length];
+                for (int i = 0; i < corners.Length; i++)
+                {
+                    Rectangle rect = Rectangle.Intersect(corners[i], new Rectangle(0, 0, image.Width, image.Height));
+                    if (rect.Width >= 20 && rect.Height >= 10) parts[n][i] = image.Clone(rect, image.PixelFormat);
+                }
+            });
+            try
+            {
+                for (int n = 0; n < handles.Length; n++)
+                {
+                    if (images[n] == null) continue;
+                    readings[n] = CheckCorners(states[n], parts[n], names[n], true);
+                    Diagnose(images[n], parts[n], names[n], readings[n]);
+                }
+            }
+            finally
+            {
+                for (int n = 0; n < handles.Length; n++)
+                {
+                    if (images[n] != null) images[n].Dispose();
+                    if (parts[n] != null) foreach (Bitmap part in parts[n]) if (part != null) part.Dispose();
+                }
+            }
+            return readings;
+        }
+
+        // Diagnostic des salves (temporaire) : part de jaune des coins dans salves.txt, et une image a demi-taille de
+        // chaque fenetre toutes les 2 s dans le dossier « salves » (300 images au plus), pour voir comment le jeu
+        // affiche plusieurs notifications de succes dans une fenetre en arriere-plan.
+        private readonly Dictionary<string, DateTime> diagnosed = new Dictionary<string, DateTime>();
+
+        private void Diagnose(Bitmap image, Bitmap[] parts, string name, Reading reading)
+        {
+            lock (diagnosed) DiagnoseLocked(image, parts, name, reading);
+        }
+
+        private void DiagnoseLocked(Bitmap image, Bitmap[] parts, string name, Reading reading)
+        {
+            try
+            {
+                System.Text.StringBuilder line = new System.Text.StringBuilder();
+                line.Append(DateTime.Now.ToString("HH:mm:ss.f")).Append(' ').Append(name).Append(" jaune");
+                foreach (Bitmap part in parts)
+                {
+                    line.Append(' ').Append(part != null ? ScreenReader.YellowShare(part).ToString("0.00") : "-");
+                }
+                if (reading != null) line.Append(" lu : ").Append(string.Join(" | ", reading.Unlocked.ToArray()));
+                DataLog.Append("salves.txt", line.Append(Environment.NewLine).ToString());
+
+                // Image a chaque notification (assez de jaune dans un coin), sinon toutes les 2 s. Les plus anciennes
+                // sont effacees au-dela de 300.
+                bool toast = false;
+                foreach (Bitmap part in parts) if (part != null && ScreenReader.YellowShare(part) > 0.1) toast = true;
+                DateTime last;
+                if (!toast && diagnosed.TryGetValue(name, out last) && DateTime.UtcNow - last < TimeSpan.FromSeconds(2)) return;
+                diagnosed[name] = DateTime.UtcNow;
+                string folder = System.IO.Path.Combine(AppPaths.DataFolder, "salves");
+                System.IO.Directory.CreateDirectory(folder);
+                string[] files = System.IO.Directory.GetFiles(folder, "*.jpg");
+                if (files.Length >= 300)
+                {
+                    Array.Sort(files, StringComparer.Ordinal);
+                    for (int i = 0; i <= files.Length - 300; i++) System.IO.File.Delete(files[i]);
+                }
+                using (Bitmap half = new Bitmap(image, image.Width / 2, image.Height / 2))
+                {
+                    half.Save(System.IO.Path.Combine(folder, DateTime.Now.ToString("yyyyMMdd-HHmmss-f") + "-" + name + ".jpg"),
+                        System.Drawing.Imaging.ImageFormat.Jpeg);
+                }
+            }
+            catch (Exception)
+            {
+            }
         }
 
         // Renvoie un releve quand quelque chose a ete lu, sinon null.
@@ -161,40 +281,73 @@ namespace DofuxyaManager
                 if (!open.Contains(hWnd)) gone.Add(hWnd);
             }
             foreach (IntPtr hWnd in gone) background.Remove(hWnd);
+            gone.Clear();
+            foreach (IntPtr hWnd in backCorners.Keys)
+            {
+                if (!open.Contains(hWnd)) gone.Add(hWnd);
+            }
+            foreach (IntPtr hWnd in gone) backCorners.Remove(hWnd);
         }
 
         private Reading WatchCorners(IntPtr hWnd, string name)
         {
-            Reading reading = null;
             Rectangle[] corners = ScreenReader.Corners(hWnd);
-            for (int i = 0; i < corners.Length; i++)
+            Bitmap[] parts = new Bitmap[corners.Length];
+            try
             {
-                using (Bitmap image = ScreenReader.CaptureArea(hWnd, corners[i]))
+                for (int i = 0; i < corners.Length; i++) parts[i] = ScreenReader.CaptureArea(hWnd, corners[i]);
+                // Notification au premier plan : les autres persos du groupe recoivent souvent les memes en meme temps.
+                return CheckCorners(front, parts, name, false, Burst);
+            }
+            finally
+            {
+                foreach (Bitmap part in parts) if (part != null) part.Dispose();
+            }
+        }
+
+        // Lit la notification de succes des coins qui en montrent une nouvelle (voir CornerState). "immediate" : sans
+        // attendre que l'image soit stable (fenetres en arriere-plan pendant une salve : les notifications s'y
+        // succedent plus vite que les passages).
+        private static Reading CheckCorners(CornerState state, Bitmap[] corners, string name, bool immediate, Action onToast = null)
+        {
+            Reading reading = null;
+            for (int i = 0; i < corners.Length && i < 4; i++)
+            {
+                Bitmap image = corners[i];
+                if (image == null) continue;
+                // La notification occupe environ 13 % d'un coin et y est jaune aux deux tiers.
+                if (ScreenReader.YellowShare(image) <= 0.1)
                 {
-                    if (image == null) continue;
-                    double yellow = ScreenReader.YellowShare(image);
-                    // La notification occupe environ 13 % d'un coin et y est jaune aux deux tiers.
-                    bool appeared = yellow > 0.1 && yellow - cornerYellow[i] > 0.07;
-                    cornerYellow[i] = yellow;
-                    byte[] signature = ScreenReader.Signature(image);
-                    if (cornerPending[i] == null)
-                    {
-                        if (appeared && DateTime.UtcNow - cornerRead[i] >= CornerPause)
-                        {
-                            cornerPending[i] = signature;
-                            cornerTries[i] = 0;
-                        }
-                        continue;
-                    }
-                    bool stable = !ScreenReader.Differs(signature, cornerPending[i]);
-                    cornerPending[i] = signature;
-                    if (!stable && ++cornerTries[i] < 3) continue;
-                    cornerPending[i] = null;
-                    if (yellow <= 0.1) continue;   // la notification est deja partie
-                    cornerRead[i] = DateTime.UtcNow;
+                    state.Pending[i] = null;
+                    state.Read[i] = null;
+                    continue;
+                }
+                byte[] signature = ScreenReader.Signature(image);
+                if (immediate)
+                {
+                    if (state.Read[i] != null && !ScreenReader.Differs(signature, state.Read[i])) continue;
+                    state.Read[i] = signature;
                     if (reading == null) reading = new Reading { At = DateTime.Now };
                     ScreenReader.ReadZone(reading, image, name, "notification");
+                    continue;
                 }
+                if (state.Pending[i] == null)
+                {
+                    if (state.Read[i] == null || ScreenReader.Differs(signature, state.Read[i]))
+                    {
+                        if (onToast != null) onToast();
+                        state.Pending[i] = signature;
+                        state.Tries[i] = 0;
+                    }
+                    continue;
+                }
+                bool stable = !ScreenReader.Differs(signature, state.Pending[i]);
+                state.Pending[i] = signature;
+                if (!stable && ++state.Tries[i] < 3) continue;
+                state.Pending[i] = null;
+                state.Read[i] = signature;
+                if (reading == null) reading = new Reading { At = DateTime.Now };
+                ScreenReader.ReadZone(reading, image, name, "notification");
             }
             return reading;
         }
