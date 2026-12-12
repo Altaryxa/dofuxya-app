@@ -19,6 +19,7 @@ namespace DofuxyaManager
         // Lignes du chat deja vues, par fenetre : seules les nouvelles comptent.
         private readonly Dictionary<IntPtr, HashSet<string>> seenChat = new Dictionary<IntPtr, HashSet<string>>();
         private readonly ScreenWatcher watcher = new ScreenWatcher();
+        private ToastWatcher toastWatcher;
 
         // Passage dans les fenetres en arriere-plan : une toutes les 6 secondes, chacune a son tour.
         private const int SweepEvery = 6;
@@ -36,15 +37,85 @@ namespace DofuxyaManager
 
         private void StartAutoReading()
         {
+            toastWatcher = new ToastWatcher(delegate(ToastWatcher.Target target, Reading read)
+            {
+                Dispatcher.BeginInvoke(new Action(delegate { NoteToast(target, read); }));
+            });
             autoTimer.Interval = TimeSpan.FromSeconds(1);
             autoTimer.Tick += delegate { AutoRead(); };
             autoTimer.Start();
+        }
+
+        // Notification de succes lue dans une fenetre (voir ToastWatcher), pour le perso qui y etait a la capture.
+        private void NoteToast(ToastWatcher.Target target, Reading read)
+        {
+            GameWindow window = FindWindow(target.Handle);
+            if (window == null || window.Name != target.Name) return;
+            if (NoteUnlocked(window, read)) RebuildRows();
+            UpdateStatus();
+        }
+
+        // Rien n'est lu pour rien : il faut au moins un perso relie au site (nom en vert). Seules les fenetres reliees
+        // sont alors lues, et celles d'homonymes en attente de choix (leurs succes partiront une fois reliees).
+        // Sans aucun perso relie, seule exception : la fenetre d'homonymes dont le niveau n'a pas encore ete lu, car
+        // c'est cette lecture qui la relie toute seule.
+        private bool anyLinked;
+
+        private bool ShouldRead(GameWindow window)
+        {
+            if (!window.IsNamed || window.IsRetro) return false;
+            SiteMatch match = MatchSite(window);
+            if (match.Character != null) return true;
+            if (!match.Ambiguous) return false;
+            Reading r = window.LastReading;
+            return anyLinked || r == null || (r.Level == 0 && r.Omega == 0 && r.XpOmega == 0);
+        }
+
+        // Plus aucune fenetre a lire depuis une minute : le moteur de lecture est retire de la memoire (il se recharge
+        // a la premiere lecture). Pauses et reprises sont notees dans lecture-continue.txt.
+        private const int ReleaseAfter = 60;
+        private int idleSeconds;
+
+        private void UpdateReadingNeed()
+        {
+            bool allowed = settings.ScreenReading && settings.AutoReading && SiteLink.IsLinkedTo(settings.SiteUrl);
+            anyLinked = allowed && windows.Exists(w => w.IsNamed && !w.IsRetro && MatchSite(w).Character != null);
+            bool needed = allowed && windows.Exists(ShouldRead);
+            if (needed)
+            {
+                if (idleSeconds >= ReleaseAfter) DataLog.Append("lecture-continue.txt",
+                    DateTime.Now.ToString("HH:mm") + " : reprise, un perso est relié au site" + Environment.NewLine);
+                idleSeconds = 0;
+            }
+            else if (idleSeconds < ReleaseAfter && ++idleSeconds == ReleaseAfter)
+            {
+                DataLog.Append("lecture-continue.txt",
+                    DateTime.Now.ToString("HH:mm") + " : en pause, aucun perso relié au site" + Environment.NewLine);
+                if (!forgeWatcher.Visible) ScreenReader.ReleaseEngine();
+            }
+        }
+
+        // Fenetres dont les notifications sont surveillees : voir ShouldRead ; aucune sans perso relie, ou quand l'atelier
+        // de forgemagie est ouvert (le conseil passe d'abord).
+        private void WatchToasts()
+        {
+            List<ToastWatcher.Target> targets = new List<ToastWatcher.Target>();
+            if (anyLinked && !forgeWatcher.Visible)
+            {
+                foreach (GameWindow window in BackgroundWindows(null))
+                {
+                    targets.Add(new ToastWatcher.Target { Handle = window.Handle, Name = window.Name });
+                }
+            }
+            toastWatcher.Watch(targets);
         }
 
         // Chaque seconde : verification legere de la fenetre Dofus au premier plan (voir ScreenWatcher),
         // et d'une fenetre en arriere-plan de temps en temps, en priorite basse pour laisser la main au jeu.
         private void AutoRead()
         {
+            UpdateReadingNeed();
+            WatchToasts();
             if (!settings.ScreenReading)
             {
                 TickForge(null);   // l'assistant s'arrete avec la lecture d'ecran
@@ -56,14 +127,11 @@ namespace DofuxyaManager
             if (!settings.AutoReading) return;
             AutoSendTick();
             if (reading) return;
+            if (window != null && !ShouldRead(window)) window = null;
             GameWindow other = NextBackgroundWindow(window);
-            // Salve de succes en cours : les notifications de toutes les fenetres en arriere-plan (voir ScreenWatcher).
-            List<GameWindow> toasted = watcher.InBurst ? BackgroundWindows(window) : new List<GameWindow>();
             // Atelier de forgemagie ouvert : la lecture des autres zones attend (le conseil passe d'abord).
-            if (forgeWatcher.Visible) { window = null; other = null; toasted.Clear(); }
-            if (window == null && other == null && toasted.Count == 0) return;
-            IntPtr[] toastHandles = toasted.ConvertAll(w => w.Handle).ToArray();
-            string[] toastNames = toasted.ConvertAll(w => w.Name).ToArray();
+            if (forgeWatcher.Visible) { window = null; other = null; }
+            if (window == null && other == null) return;
             reading = true;
             IntPtr handle = window != null ? window.Handle : IntPtr.Zero;
             string name = window != null ? window.Name : "";
@@ -73,14 +141,12 @@ namespace DofuxyaManager
             {
                 Reading result = null;
                 Reading otherResult = null;
-                Reading[] toasts = new Reading[toastHandles.Length];
                 Thread.CurrentThread.Priority = ThreadPriority.BelowNormal;
                 System.Diagnostics.Stopwatch clock = System.Diagnostics.Stopwatch.StartNew();
                 try
                 {
                     if (handle != IntPtr.Zero) result = watcher.Tick(handle, name);
                     if (otherHandle != IntPtr.Zero) otherResult = watcher.Sweep(otherHandle, otherName);
-                    if (toastHandles.Length > 0) toasts = watcher.SweepToasts(toastHandles, toastNames);
                 }
                 catch (Exception)
                 {
@@ -95,23 +161,19 @@ namespace DofuxyaManager
                     reading = false;
                     NoteCost(ms, result != null || otherResult != null);
                     bool changed = Apply(window, result) | Apply(other, otherResult);
-                    for (int i = 0; i < toasts.Length; i++)
-                    {
-                        if (toasts[i] != null && toasts[i].Unlocked.Count > 0) changed |= NoteUnlocked(toasted[i], toasts[i]);
-                    }
                     if (changed) RebuildRows();
                     UpdateStatus();
                 }));
             });
         }
 
-        // Fenetres Dofus 3 de mes persos en arriere-plan, visibles ou cachees (pas reduites).
+        // Fenetres a lire (voir ShouldRead), sauf celle au premier plan, visibles ou cachees (pas reduites).
         private List<GameWindow> BackgroundWindows(GameWindow foreground)
         {
             List<GameWindow> candidates = new List<GameWindow>();
             foreach (GameWindow window in windows)
             {
-                if (window != foreground && window.IsNamed && !window.IsRetro && !Native.IsIconic(window.Handle))
+                if (window != foreground && !Native.IsIconic(window.Handle) && ShouldRead(window))
                 {
                     candidates.Add(window);
                 }
@@ -123,7 +185,7 @@ namespace DofuxyaManager
         // succes), ou null.
         private GameWindow NextBackgroundWindow(GameWindow foreground)
         {
-            if (++sweepTick < (watcher.InBurst ? 2 : SweepEvery)) return null;
+            if (++sweepTick < (toastWatcher.Active ? 2 : SweepEvery)) return null;
             sweepTick = 0;
             HashSet<IntPtr> open = new HashSet<IntPtr>();
             foreach (GameWindow window in windows) open.Add(window.Handle);
@@ -214,14 +276,11 @@ namespace DofuxyaManager
                 int value;
                 bool omega;
                 if (achievement != null) achievement = Complete(achievement);
-                // Quete terminee : d'autres persos du groupe la terminent souvent au meme moment (notifications a lire).
-                if (quest != null) watcher.Burst();
                 if (achievement != null)
                 {
                     kind = "succès";
                     if (!window.AddUnlocked(achievement)) { result.Events.Add(line); continue; }
                     message = window.Name + " : succès « " + achievement + " » débloqué.";
-                    watcher.Burst();
                     MarkSure(achievement);
                     SendSoon();
                 }
@@ -284,29 +343,72 @@ namespace DofuxyaManager
         private readonly Dictionary<string, string> sureAchievements = new Dictionary<string, string>();
 
         // Nom coupe au bord du chat (termine par « … », voir ScreenReader.ClosedName) ou abrege par le jeu dans une
-        // notification (« Une de perdue, six de retr... ») : le seul nom sur qui commence ainsi, sinon null
-        // (« Échos Hiératiques » peut etre le succes du mode normal ou celui du mode aventure). Un nom entier est rendu
-        // tel quel.
-        private string Complete(string achievement)
+        // notification (« Une de perdue, six de retr... ») : le seul nom connu qui commence ainsi (succes sur, ou annonce
+        // en attente), sinon null. Coupe avant la parenthese, « Échos Hiératiques... » peut etre le mode normal, aventure
+        // ou un autre : il n'est jamais complete par un nom a parenthese. Un nom entier est rendu tel quel.
+        private static bool IsCut(string achievement)
         {
             string trimmed = achievement.TrimEnd();
-            if (!trimmed.EndsWith("…") && !trimmed.EndsWith("..")) return achievement;
-            string prefix = AchievementKey(trimmed.TrimEnd('…', '.'));
+            return trimmed.EndsWith("…") || trimmed.EndsWith("..");
+        }
+
+        private string Complete(string achievement)
+        {
+            if (!IsCut(achievement)) return achievement;
+            string prefix = AchievementKey(achievement.TrimEnd().TrimEnd('…', '.'));
             if (prefix.Length < 6) return null;
+            List<string> known = new List<string>(sureAchievements.Values);
+            foreach (PendingCross pending in pendingCross) known.Add(pending.Achievement);
             string found = null;
-            foreach (KeyValuePair<string, string> sure in sureAchievements)
+            foreach (string name in known)
             {
-                if (!sure.Key.StartsWith(prefix)) continue;
-                if (found != null) return null;
-                found = sure.Value;
+                string key = AchievementKey(name);
+                if (!key.StartsWith(prefix, StringComparison.Ordinal)) continue;
+                if (name.IndexOf('(') >= 0 && achievement.IndexOf('(') < 0) return null;
+                if (found != null && AchievementKey(found) != key) return null;
+                found = name;
             }
             return found;
+        }
+
+        // Noms abreges lus avant le nom entier : repris des qu'il est connu, pendant 10 minutes.
+        private sealed class PendingCut
+        {
+            public GameWindow Target;
+            public string Key;
+            public string Achievement;
+            public DateTime At;
+        }
+        private readonly List<PendingCut> pendingCuts = new List<PendingCut>();
+
+        private void KeepCut(GameWindow window, string achievement)
+        {
+            if (!IsCut(achievement)) return;
+            if (pendingCuts.Exists(p => p.Target == window && p.Key == window.Key && p.Achievement == achievement)) return;
+            if (pendingCuts.Count > 200) pendingCuts.RemoveAt(0);
+            pendingCuts.Add(new PendingCut { Target = window, Key = window.Key, Achievement = achievement, At = DateTime.Now });
+        }
+
+        private void RetryCuts()
+        {
+            pendingCuts.RemoveAll(p => (DateTime.Now - p.At).TotalMinutes > 10 || p.Target.Key != p.Key);
+            foreach (PendingCut cut in pendingCuts.ToArray())
+            {
+                string name = Complete(cut.Achievement);
+                if (name == null) continue;
+                pendingCuts.Remove(cut);
+                if (!cut.Target.AddUnlocked(name)) continue;
+                DataLog.Append("evenements.txt", DataLog.Line(cut.Target.Name, "succès", name + " (lu « " + cut.Achievement + " »)"));
+                lastMessage = cut.Target.Name + " : succès « " + name + " » débloqué.";
+                SendSoon();
+            }
         }
 
         // Annonces lues une seule fois pour un succes pas encore sur : creditees si son nom le devient dans les 10 minutes.
         private sealed class PendingCross
         {
             public GameWindow Target;
+            public string Key;
             public string Achievement;
             public string Line;
             public DateTime At;
@@ -326,7 +428,7 @@ namespace DofuxyaManager
             if (sureAchievements.Count > 2000) sureAchievements.Clear();
             sureAchievements[key] = achievement;
             StringBuilder log = new StringBuilder();
-            pendingCross.RemoveAll(p => (DateTime.Now - p.At).TotalMinutes > 10);
+            pendingCross.RemoveAll(p => (DateTime.Now - p.At).TotalMinutes > 10 || p.Target.Key != p.Key);
             foreach (PendingCross pending in pendingCross.FindAll(p => AchievementKey(p.Achievement) == key))
             {
                 pendingCross.Remove(pending);
@@ -336,6 +438,7 @@ namespace DofuxyaManager
                 SendSoon();
             }
             DataLog.Append("evenements.txt", log.ToString());
+            RetryCuts();
         }
 
         private bool CrossVote(string key)
@@ -358,12 +461,12 @@ namespace DofuxyaManager
             {
                 GameWindow target = NamedIn(before);
                 if (target == null) return null;
-                watcher.Burst();
                 bool second = CrossVote(target.Key + "\ts\t" + ScreenReader.ChatKey(achievement));
                 if (!second && !sureAchievements.ContainsKey(AchievementKey(achievement)))
                 {
                     if (pendingCross.Count > 200) pendingCross.RemoveAt(0);
-                    pendingCross.Add(new PendingCross { Target = target, Achievement = achievement, Line = line, At = DateTime.Now });
+                    pendingCross.Add(new PendingCross { Target = target, Key = target.Key, Achievement = achievement, Line = line, At = DateTime.Now });
+                    RetryCuts();
                     return null;
                 }
                 if (!target.AddUnlocked(achievement)) return null;
@@ -402,8 +505,8 @@ namespace DofuxyaManager
             foreach (string read in result.Unlocked)
             {
                 string unlocked = Complete(read);
+                if (unlocked == null) KeepCut(window, read);
                 if (unlocked == null || !window.AddUnlocked(unlocked)) continue;
-                watcher.Burst();
                 MarkSure(unlocked);
                 SendSoon();
                 log.Append(DataLog.Line(window.Name, "succès", unlocked));

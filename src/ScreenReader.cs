@@ -267,8 +267,12 @@ namespace DofuxyaManager
             }
         }
 
+        private static readonly object paddleLock = new object();
+
+        // Appele depuis plusieurs fils (lecture continue, notifications) : le moteur n'est charge qu'une fois.
         private static PaddleOcr Paddle()
         {
+            lock (paddleLock)
             if (paddle == null && paddleError == null)
             {
                 try
@@ -281,6 +285,20 @@ namespace DofuxyaManager
                 }
             }
             return paddle;
+        }
+
+        // Retire le moteur de la memoire ; il se recharge a la prochaine lecture. Une lecture en cours garde le sien
+        // jusqu'au bout (libere ensuite par le ramasse-miettes).
+        public static void ReleaseEngine()
+        {
+            lock (paddleLock)
+            {
+                if (paddle == null) return;
+                paddle = null;
+            }
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
         }
 
         private static void ReadPaddle(Reading target, Bitmap image, string name, string kind, PaddleOcr engine)
@@ -734,18 +752,27 @@ namespace DofuxyaManager
             return image;
         }
 
+        public static Size ClientSize(IntPtr hWnd)
+        {
+            Native.RECT client;
+            return GetClientRect(hWnd, out client) ? new Size(client.Right - client.Left, client.Bottom - client.Top) : Size.Empty;
+        }
+
+        // Dessine la fenetre, meme cachee, dans un contexte deja pret (voir ToastWatcher).
+        public static bool Draw(IntPtr hWnd, IntPtr hdc)
+        {
+            return PrintWindow(hWnd, hdc, PW_CLIENTONLY | PW_RENDERFULLCONTENT);
+        }
+
         // Fenetre entiere, meme cachee derriere une autre (PrintWindow) ; null si l'image reste noire.
         public static Bitmap CaptureWindow(IntPtr hWnd)
         {
             return Native.IsIconic(hWnd) ? null : Capture(hWnd);
         }
 
-        // Les quatre coins de la zone client (taille proportionnelle a la fenetre, 460 x 220 a 2560 px de large).
-        public static Rectangle[] Corners(IntPtr hWnd)
+        // Les quatre coins d'une fenetre (taille proportionnelle a la fenetre, 460 x 220 a 2560 px de large).
+        public static Rectangle[] Corners(int width, int height)
         {
-            Native.RECT client;
-            if (!GetClientRect(hWnd, out client)) return new Rectangle[0];
-            int width = client.Right - client.Left, height = client.Bottom - client.Top;
             double scale = Math.Max(0.5, width / 2560.0);
             int w = Math.Min(width / 2, (int)(460 * scale)), h = Math.Min(height / 2, (int)(220 * scale));
             return new[]

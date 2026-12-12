@@ -38,6 +38,11 @@ namespace DofuxyaManager
                 Forge.ForgeReader.TestFiles(args);
                 return;
             }
+            if (args.Length >= 4 && args[0] == "--essai-notifications")
+            {
+                ToastWatcher.Test(args);
+                return;
+            }
             if (args.Length >= 3 && args[0] == "--essai-ocr")
             {
                 OcrBench.Run(args);
